@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Echo Loop</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./src/game/style.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="hud" class="hidden">
+      <div class="top">
+        <div id="room"></div>
+        <div id="loop"></div>
+        <div id="core"></div>
+      </div>
+      <div class="timebar"><div id="time"></div></div>
+      <div id="plates"></div>
+      <div id="hp"></div>
+    </div>
+    <div id="screen" class="screen"></div>
+    <script type="module" src="./src/game/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,30 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #07080d; overflow: hidden; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; color: #e8ecff; user-select: none; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
+#hud { position: fixed; inset: 0; pointer-events: none; padding: 16px 22px; }
+#hud.hidden { display: none; }
+.top { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; font-weight: 600; letter-spacing: 0.04em; text-shadow: 0 0 8px #0008; }
+#room { font-size: 20px; }
+#loop { font-size: 16px; color: #7fe7ff; }
+#core { font-size: 16px; color: #ffb36b; }
+.timebar { margin-top: 10px; height: 6px; background: #ffffff18; border-radius: 3px; overflow: hidden; }
+#time { height: 100%; width: 100%; background: linear-gradient(90deg, #39d2ff, #b46bff); transform-origin: left; }
+#plates { margin-top: 10px; display: flex; gap: 6px; }
+#plates span { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #7fe7ff; }
+#plates span.on { background: #7fe7ff; box-shadow: 0 0 10px #7fe7ff; }
+#plates span.door { border-color: #c38bff; }
+#plates span.door.on { background: #c38bff; box-shadow: 0 0 10px #c38bff; }
+#hp { position: fixed; left: 22px; bottom: 18px; font-size: 18px; color: #ff9a5c; letter-spacing: 0.2em; }
+.screen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; text-align: center; background: radial-gradient(ellipse at center, #0b0f22cc, #05060bf2); gap: 14px; padding: 24px; }
+.screen.hidden { display: none; }
+.screen h1 { font-size: clamp(36px, 7vw, 88px); margin: 0; letter-spacing: 0.12em; background: linear-gradient(90deg, #39d2ff, #b46bff, #ff8a5c); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.screen h2 { margin: 0; font-size: 28px; letter-spacing: 0.08em; }
+.screen p { margin: 0; max-width: 640px; line-height: 1.5; color: #b8c0e6; }
+.screen .keys { font-size: 14px; color: #8d96c4; }
+.screen button { pointer-events: auto; font: inherit; font-weight: 700; font-size: 18px; padding: 12px 28px; border-radius: 10px; border: 1px solid #7fe7ff66; background: #12183a; color: #e8ecff; cursor: pointer; }
+.screen button:hover, .screen button:focus-visible { background: #1d2860; outline: none; border-color: #7fe7ff; }
+.cards { display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; }
+.card { pointer-events: auto; width: 220px; padding: 18px; border-radius: 14px; border: 1px solid #b46bff66; background: #120f2a; cursor: pointer; text-align: left; }
+.card:hover, .card:focus-visible { border-color: #b46bff; background: #1b1540; outline: none; }
+.card b { display: block; font-size: 18px; margin-bottom: 6px; }
+.card small { color: #8d96c4; }
