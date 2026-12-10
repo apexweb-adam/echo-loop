@@ -28,3 +28,4 @@ html, body { margin: 0; height: 100%; background: #07080d; overflow: hidden; fon
 .card:hover, .card:focus-visible { border-color: #b46bff; background: #1b1540; outline: none; }
 .card b { display: block; font-size: 18px; margin-bottom: 6px; }
 .card small { color: #8d96c4; }
+#coach { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: 70vw; text-align: center; font-size: 15px; color: #cfd8ff; text-shadow: 0 0 8px #000a; }

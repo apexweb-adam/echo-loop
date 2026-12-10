@@ -1,5 +1,10 @@
 import * as THREE from "three";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { aimVector } from "../core/input.ts";
+import { TrailBuffer, trailAlpha } from "./trails.ts";
 import type { GameEvent, World } from "../core/types.ts";
 
 /** Sim (x, y) -> world (x, 0, -y): sim "up" is screen up with the camera behind and above. */
@@ -8,6 +13,7 @@ const V = (x: number, y: number, h = 0) => new THREE.Vector3(x, h, -y);
 const ECHO_COLORS = [0x39d2ff, 0x5cf2c4, 0x8b9cff, 0xc38bff, 0x6bffea, 0x9fd4ff];
 const MAX_BULLETS = 512;
 const MAX_SPARKS = 256;
+const TRAIL_LEN = 48;
 
 interface Spark { x: number; y: number; vx: number; vy: number; life: number; color: THREE.Color }
 
@@ -32,6 +38,14 @@ export class Renderer {
   private tmp = new THREE.Object3D();
   private ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private ray = new THREE.Raycaster();
+  private composer: EffectComposer | null = null;
+  private bloom: UnrealBloomPass | null = null;
+  private trails: TrailBuffer[] = [];
+  private trailLines: THREE.Line[] = [];
+  private lastTick = -1;
+  private slowMs = 0;
+  /** true once bloom was auto-disabled because frames were too slow (CPU / weak GPU). */
+  bloomOff = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.gl = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
@@ -50,12 +64,26 @@ export class Renderer {
     this.enemyBullets = new THREE.InstancedMesh(bulletGeo, new THREE.MeshBasicMaterial({ color: 0xff6b5c }), MAX_BULLETS);
     this.sparkMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), new THREE.MeshBasicMaterial({ color: 0xffffff }), MAX_SPARKS);
     for (const m of [this.allyBullets, this.enemyBullets, this.sparkMesh]) { m.frustumCulled = false; m.count = 0; this.scene.add(m); }
+    try {
+      const size = new THREE.Vector2();
+      this.gl.getSize(size);
+      this.composer = new EffectComposer(this.gl);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x || 2, size.y || 2), 0.55, 0.7, 0.82);
+      this.composer.addPass(this.bloom);
+      this.composer.addPass(new OutputPass());
+    } catch {
+      this.composer = null; // plain render fallback
+    }
     this.resize();
   }
 
   resize(): void {
     const w = window.innerWidth, h = window.innerHeight;
     this.gl.setSize(w, h, false);
+    this.composer?.setSize(w, h);
+    this.composer?.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.bloom?.resolution.set(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.frame(this.builtW, this.builtH);
@@ -175,6 +203,42 @@ export class Renderer {
     });
   }
 
+  /** Fading ghost trails behind every echo (bodies with echo >= 0). Render only. */
+  private syncTrails(w: World): void {
+    if (w.tick < this.lastTick) for (const t of this.trails) t.clear();
+    this.lastTick = w.tick;
+    while (this.trails.length < w.bodies.length) {
+      
+      this.trails.push(new TrailBuffer(TRAIL_LEN));
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(TRAIL_LEN * 3), 3));
+      geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(TRAIL_LEN * 3), 3));
+      geo.setDrawRange(0, 0);
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
+      line.frustumCulled = false;
+      this.actors.add(line);
+      this.trailLines.push(line);
+    }
+    w.bodies.forEach((b, i) => {
+      const line = this.trailLines[i]!;
+      if (!b || b.echo < 0 || !b.alive) { line.visible = false; this.trails[i]!.clear(); return; }
+      this.trails[i]!.push(b.x, b.y);
+      const pts = this.trails[i]!.points();
+      const pos = line.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const col = line.geometry.getAttribute("color") as THREE.BufferAttribute;
+      const c = new THREE.Color(ECHO_COLORS[b.echo % ECHO_COLORS.length]!);
+      pts.forEach((p, k) => {
+        pos.setXYZ(k, p.x, 0.15, -p.y);
+        const a = trailAlpha(k, pts.length) * 1.6;
+        col.setXYZ(k, c.r * a, c.g * a, c.b * a);
+      });
+      pos.needsUpdate = true;
+      col.needsUpdate = true;
+      line.geometry.setDrawRange(0, pts.length);
+      line.visible = pts.length > 1;
+    });
+  }
+
   private syncBullets(w: World): void {
     let a = 0, e = 0;
     for (const b of w.bullets) {
@@ -210,6 +274,7 @@ export class Renderer {
     if (this.builtFor !== `${w.levelIndex}`) this.build(w);
     this.syncActors(w);
     this.syncBullets(w);
+    this.syncTrails(w);
     w.level.doors.forEach((d, i) => {
       const open = w.plates[d.plate] === true;
       const m = this.doorMeshes[i]!;
@@ -247,7 +312,12 @@ export class Renderer {
       this.camera.position.z += (Math.random() - 0.5) * this.shake;
       this.shake = Math.max(0, this.shake - dt * 1.5);
     }
-    this.gl.render(this.scene, this.camera);
+    if (this.composer && !this.bloomOff) {
+      // adaptive quality: after ~1.5 s of >45 ms frames, drop post-processing for good
+      this.slowMs = dt > 0.045 ? this.slowMs + dt * 1000 : Math.max(0, this.slowMs - dt * 1000);
+      if (this.slowMs > 1500) this.bloomOff = true;
+    }
+    if (this.composer && !this.bloomOff) this.composer.render(dt); else this.gl.render(this.scene, this.camera);
     this.camera.position.copy(base);
   }
 }

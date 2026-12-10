@@ -3,7 +3,9 @@ import { mutationById } from "../core/mutations.ts";
 import { createWorld, nextLoop, nextRoom, player, retryRoom, score, step, TPS } from "../core/sim.ts";
 import { SOLUTIONS, scripted } from "../core/solutions.ts";
 import type { World } from "../core/types.ts";
-import { Sfx } from "./audio.ts";
+import { Music, Sfx } from "./audio.ts";
+import { coachLine } from "./hints.ts";
+import { intensityFor } from "./music.ts";
 import { Renderer } from "./render.ts";
 
 const canvas = document.getElementById("view") as HTMLCanvasElement;
@@ -13,6 +15,7 @@ const el = (id: string) => document.getElementById(id)!;
 
 const renderer = new Renderer(canvas);
 const sfx = new Sfx();
+const music = new Music(sfx);
 let world: World = createWorld(Date.now() % 100000);
 let mode: "title" | "play" | "pick" | "clear" | "over" | "won" | "paused" = "title";
 
@@ -170,6 +173,9 @@ function drawHud(w: World): void {
   el("core").textContent = w.core.vulnerable ? `CORE EXPOSED ${Math.max(0, w.core.hp)}/${w.core.maxHp}` : `core shielded ${Math.max(0, w.core.hp)}/${w.core.maxHp}`;
   (el("time") as HTMLElement).style.transform = `scaleX(${Math.max(0, 1 - w.tick / w.loopTicks)})`;
   el("plates").innerHTML = w.level.plates.map((p, i) => `<span class="${p.shield === false ? "door" : ""} ${w.plates[i] ? "on" : ""}"></span>`).join("");
+  el("coach").textContent = coachLine(w);
+  music.seed = w.levelIndex + 1;
+  music.intensity = intensityFor(w.recordings.length, w.level.maxLoops, w.tick / w.loopTicks);
   el("hp").textContent = "♥".repeat(Math.max(0, player(w).hp));
 }
 
@@ -181,6 +187,7 @@ function frame(now: number): void {
   last = now;
   if (toastOn && (toastTimer -= dt) <= 0) clearToast();
   acc += dt;
+  music.update();
   const tickDt = 1 / TPS;
   if (mode === "title") {
     while (acc >= tickDt) { stepAttract(); acc -= tickDt; }
