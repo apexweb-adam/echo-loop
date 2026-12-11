@@ -11,7 +11,8 @@ one echo holds the door plate, another drops the core's shield, you go in and br
 - Deterministic 60 Hz simulation (`src/core`), no DOM, fully unit tested; Three.js renderer + WebAudio blips (`src/game`)
 
 Controls: WASD / arrows move, mouse aim, click (or J) fire, Space dash, E end the loop early, Esc pause,
-1/2/3 pick a mutation, N skip.
+1/2/3 pick a mutation, N skip, M mute, V reduced effects (no bloom/shake, fewer sparks; both saved
+in localStorage, and reduced effects defaults on with `prefers-reduced-motion`).
 
 ## Run
 

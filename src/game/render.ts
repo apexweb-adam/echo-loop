@@ -4,7 +4,7 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { aimVector } from "../core/input.ts";
-import { TrailBuffer, trailAlpha } from "./trails.ts";
+import { buildRibbon, ribbonIndices, TrailBuffer } from "./trails.ts";
 import type { GameEvent, World } from "../core/types.ts";
 
 /** Sim (x, y) -> world (x, 0, -y): sim "up" is screen up with the camera behind and above. */
@@ -14,6 +14,8 @@ const ECHO_COLORS = [0x39d2ff, 0x5cf2c4, 0x8b9cff, 0xc38bff, 0x6bffea, 0x9fd4ff]
 const MAX_BULLETS = 512;
 const MAX_SPARKS = 256;
 const TRAIL_LEN = 48;
+const TRAIL_HALF_WIDTH = 0.22;
+const RIBBON_INDEX = ribbonIndices(TRAIL_LEN);
 
 interface Spark { x: number; y: number; vx: number; vy: number; life: number; color: THREE.Color }
 
@@ -41,7 +43,11 @@ export class Renderer {
   private composer: EffectComposer | null = null;
   private bloom: UnrealBloomPass | null = null;
   private trails: TrailBuffer[] = [];
-  private trailLines: THREE.Line[] = [];
+  private trailLines: THREE.Mesh[] = [];
+  private ribbonXY = new Float32Array(TRAIL_LEN * 4);
+  private ribbonFade = new Float32Array(TRAIL_LEN * 2);
+  /** Accessibility: no bloom, no screen shake, fewer sparks. Toggled from settings. */
+  reducedEffects = false;
   private lastTick = -1;
   private slowMs = 0;
   /** true once bloom was auto-disabled because frames were too slow (CPU / weak GPU). */
@@ -203,39 +209,43 @@ export class Renderer {
     });
   }
 
-  /** Fading ghost trails behind every echo (bodies with echo >= 0). Render only. */
+  /** Fading, tapering ghost ribbons behind every echo (bodies with echo >= 0). Render only. */
   private syncTrails(w: World): void {
     if (w.tick < this.lastTick) for (const t of this.trails) t.clear();
     this.lastTick = w.tick;
     while (this.trails.length < w.bodies.length) {
-      
       this.trails.push(new TrailBuffer(TRAIL_LEN));
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(TRAIL_LEN * 3), 3));
-      geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(TRAIL_LEN * 3), 3));
+      geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(TRAIL_LEN * 2 * 3), 3));
+      geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(TRAIL_LEN * 2 * 3), 3));
+      geo.setIndex(new THREE.BufferAttribute(RIBBON_INDEX, 1));
       geo.setDrawRange(0, 0);
-      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
-      line.frustumCulled = false;
-      this.actors.add(line);
-      this.trailLines.push(line);
+      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 1;
+      this.actors.add(mesh);
+      this.trailLines.push(mesh);
     }
+    const c = new THREE.Color();
     w.bodies.forEach((b, i) => {
-      const line = this.trailLines[i]!;
-      if (!b || b.echo < 0 || !b.alive) { line.visible = false; this.trails[i]!.clear(); return; }
+      const mesh = this.trailLines[i]!;
+      if (!b || b.echo < 0 || !b.alive) { mesh.visible = false; this.trails[i]!.clear(); return; }
       this.trails[i]!.push(b.x, b.y);
       const pts = this.trails[i]!.points();
-      const pos = line.geometry.getAttribute("position") as THREE.BufferAttribute;
-      const col = line.geometry.getAttribute("color") as THREE.BufferAttribute;
-      const c = new THREE.Color(ECHO_COLORS[b.echo % ECHO_COLORS.length]!);
-      pts.forEach((p, k) => {
-        pos.setXYZ(k, p.x, 0.15, -p.y);
-        const a = trailAlpha(k, pts.length) * 1.6;
-        col.setXYZ(k, c.r * a, c.g * a, c.b * a);
-      });
+      const verts = buildRibbon(pts, TRAIL_HALF_WIDTH, this.ribbonXY, this.ribbonFade);
+      const pos = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const col = mesh.geometry.getAttribute("color") as THREE.BufferAttribute;
+      c.set(ECHO_COLORS[b.echo % ECHO_COLORS.length]!);
+      const gain = this.reducedEffects ? 0.7 : 1.3;
+      for (let v = 0; v < verts; v++) {
+        pos.setXYZ(v, this.ribbonXY[v * 2]!, 0.06, -this.ribbonXY[v * 2 + 1]!);
+        const a = this.ribbonFade[v]! * gain;
+        col.setXYZ(v, c.r * a, c.g * a, c.b * a);
+      }
       pos.needsUpdate = true;
       col.needsUpdate = true;
-      line.geometry.setDrawRange(0, pts.length);
-      line.visible = pts.length > 1;
+      mesh.geometry.setDrawRange(0, Math.max(0, pts.length - 1) * 6);
+      mesh.visible = verts > 0;
     });
   }
 
@@ -254,6 +264,7 @@ export class Renderer {
   }
 
   burst(x: number, y: number, color: number, n: number, speed = 0.18): void {
+    if (this.reducedEffects) n = Math.ceil(n / 3);
     for (let i = 0; i < n && this.sparks.length < MAX_SPARKS; i++) {
       const a = Math.random() * Math.PI * 2, s = speed * (0.4 + Math.random());
       this.sparks.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, color: new THREE.Color(color) });
@@ -307,6 +318,7 @@ export class Renderer {
     if (this.sparkMesh.instanceColor) this.sparkMesh.instanceColor.needsUpdate = true;
     this.tmp.scale.setScalar(1);
     const base = this.camera.position.clone();
+    if (this.reducedEffects) this.shake = 0;
     if (this.shake > 0) {
       this.camera.position.x += (Math.random() - 0.5) * this.shake;
       this.camera.position.z += (Math.random() - 0.5) * this.shake;
@@ -317,7 +329,7 @@ export class Renderer {
       this.slowMs = dt > 0.045 ? this.slowMs + dt * 1000 : Math.max(0, this.slowMs - dt * 1000);
       if (this.slowMs > 1500) this.bloomOff = true;
     }
-    if (this.composer && !this.bloomOff) this.composer.render(dt); else this.gl.render(this.scene, this.camera);
+    if (this.composer && !this.bloomOff && !this.reducedEffects) this.composer.render(dt); else this.gl.render(this.scene, this.camera);
     this.camera.position.copy(base);
   }
 }

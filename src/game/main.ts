@@ -7,6 +7,7 @@ import { Music, Sfx } from "./audio.ts";
 import { coachLine } from "./hints.ts";
 import { intensityFor } from "./music.ts";
 import { Renderer } from "./render.ts";
+import { loadSettings, saveSettings, toggle, type Settings } from "./settings.ts";
 
 const canvas = document.getElementById("view") as HTMLCanvasElement;
 const hud = document.getElementById("hud")!;
@@ -16,6 +17,35 @@ const el = (id: string) => document.getElementById(id)!;
 const renderer = new Renderer(canvas);
 const sfx = new Sfx();
 const music = new Music(sfx);
+
+// ---------- settings (persisted; M = mute, V = reduced effects) ----------
+function safeStorage(): Storage | null { try { return window.localStorage; } catch { return null; } }
+const prefersReduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+let settings: Settings = loadSettings(safeStorage(), prefersReduced);
+function applySettings(): void {
+  sfx.muted = settings.muted;
+  renderer.reducedEffects = settings.reducedEffects;
+}
+applySettings();
+function flip(key: keyof Settings): void {
+  settings = toggle(settings, key);
+  saveSettings(safeStorage(), settings);
+  applySettings();
+  notice(key === "muted"
+    ? (settings.muted ? "Sound off · M to toggle" : "Sound on · M to toggle")
+    : (settings.reducedEffects ? "Reduced effects: no bloom/shake, fewer sparks · V" : "Full effects on · V"));
+}
+const noticeEl = document.createElement("div");
+noticeEl.setAttribute("role", "status");
+noticeEl.style.cssText = "position:fixed;right:16px;bottom:16px;padding:8px 12px;border-radius:6px;background:rgba(10,14,40,.85);color:#cfe9ff;font:14px system-ui,sans-serif;pointer-events:none;opacity:0;transition:opacity .25s;z-index:20";
+document.body.appendChild(noticeEl);
+let noticeTimer = 0;
+function notice(text: string): void {
+  noticeEl.textContent = text;
+  noticeEl.style.opacity = "1";
+  clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => { noticeEl.style.opacity = "0"; }, 1800);
+}
 let world: World = createWorld(Date.now() % 100000);
 let mode: "title" | "play" | "pick" | "clear" | "over" | "won" | "paused" = "title";
 
@@ -68,7 +98,7 @@ function titleScreen(): void {
   hud.classList.add("hidden");
   show(`<h1>ECHO LOOP</h1>
     <p>Every loop, your past selves come back. They repeat exactly what you did, and they are the only help you get.</p>
-    <p class="keys">WASD move · mouse aim · click fire · Space dash · E end loop early · Esc pause</p>
+    <p class="keys">WASD move · mouse aim · click fire · Space dash · E end loop early · Esc pause · M mute · V reduced effects</p>
     <button id="start" autofocus>Start run</button>`);
   onClick("start", startRun);
 }
@@ -153,6 +183,8 @@ function pause(): void {
 function resume(): void { mode = "play"; hide(); }
 
 function onKey(code: string): void {
+  if (code === "KeyM") { flip("muted"); return; }
+  if (code === "KeyV") { flip("reducedEffects"); return; }
   if (mode === "title" && (code === "Enter" || code === "Space")) startRun();
   else if (mode === "pick") {
     const n = ["Digit1", "Digit2", "Digit3"].indexOf(code);
