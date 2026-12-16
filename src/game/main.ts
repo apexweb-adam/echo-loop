@@ -109,7 +109,16 @@ function startRun(): void {
   beginLoop();
 }
 
+// Test-only autopilot (?autopilot in the URL): the reference solution drives the player at 4x speed so the
+// headless browser smoke test can play every room to the victory screen. Not linked anywhere in the game UI.
+const AUTOPILOT = new URLSearchParams(window.location.search).has("autopilot");
+let autoPolicy: ((w: World) => TickInput) | null = null;
+
 function beginLoop(): void {
+  if (AUTOPILOT) {
+    const plan = SOLUTIONS[world.level.id]!;
+    autoPolicy = scripted(plan[Math.min(world.loop - 1, plan.length - 1)]!);
+  }
   mode = "play";
   hide();
   hud.classList.remove("hidden");
@@ -218,7 +227,7 @@ function frame(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   if (toastOn && (toastTimer -= dt) <= 0) clearToast();
-  acc += dt;
+  acc += AUTOPILOT && mode === "play" ? dt * 4 : dt;
   music.update();
   const tickDt = 1 / TPS;
   if (mode === "title") {
@@ -229,7 +238,7 @@ function frame(now: number): void {
     if (mode === "play") {
       while (acc >= tickDt && world.status === "playing") {
         if (endLoopEarly) { endLoopEarly = false; world.loopTicks = world.tick + 1; }
-        step(world, readInput(world));
+        step(world, autoPolicy ? autoPolicy(world) : readInput(world));
         renderer.onEvents(world.events);
         sfx.play(world.events);
         acc -= tickDt;

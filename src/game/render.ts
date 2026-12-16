@@ -1,8 +1,5 @@
 import * as THREE from "three";
-import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
-import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
-import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import type { BloomChain } from "./bloom.ts";
 import { aimVector } from "../core/input.ts";
 import { buildRibbon, ribbonIndices, TrailBuffer } from "./trails.ts";
 import type { GameEvent, World } from "../core/types.ts";
@@ -40,8 +37,8 @@ export class Renderer {
   private tmp = new THREE.Object3D();
   private ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private ray = new THREE.Raycaster();
-  private composer: EffectComposer | null = null;
-  private bloom: UnrealBloomPass | null = null;
+  private composer: BloomChain["composer"] | null = null;
+  private bloom: BloomChain["bloom"] | null = null;
   private trails: TrailBuffer[] = [];
   private trailLines: THREE.Mesh[] = [];
   private ribbonXY = new Float32Array(TRAIL_LEN * 4);
@@ -70,18 +67,22 @@ export class Renderer {
     this.enemyBullets = new THREE.InstancedMesh(bulletGeo, new THREE.MeshBasicMaterial({ color: 0xff6b5c }), MAX_BULLETS);
     this.sparkMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), new THREE.MeshBasicMaterial({ color: 0xffffff }), MAX_SPARKS);
     for (const m of [this.allyBullets, this.enemyBullets, this.sparkMesh]) { m.frustumCulled = false; m.count = 0; this.scene.add(m); }
-    try {
-      const size = new THREE.Vector2();
-      this.gl.getSize(size);
-      this.composer = new EffectComposer(this.gl);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x || 2, size.y || 2), 0.55, 0.7, 0.82);
-      this.composer.addPass(this.bloom);
-      this.composer.addPass(new OutputPass());
-    } catch {
-      this.composer = null; // plain render fallback
-    }
+    this.loadBloom();
     this.resize();
+  }
+
+  /** Lazy-load the bloom chain (separate chunk); plain rendering is used until it is ready or if it fails. */
+  private loadBloom(): void {
+    import("./bloom.ts")
+      .then(({ createBloom }) => {
+        const size = new THREE.Vector2();
+        this.gl.getSize(size);
+        const chain = createBloom(this.gl, this.scene, this.camera, size.x, size.y);
+        this.composer = chain.composer;
+        this.bloom = chain.bloom;
+        this.resize();
+      })
+      .catch(() => { this.composer = null; this.bloom = null; });
   }
 
   resize(): void {
