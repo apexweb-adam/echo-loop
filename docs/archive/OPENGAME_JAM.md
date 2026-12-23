@@ -1,5 +1,8 @@
 # OpenGame Jam #1 submission checklist (Echo Loop)
 
+> Archived. This was the checklist for an earlier jam, and the pictures in this folder show the build from that time.
+> The current materials are in `docs/CHROMA_S2.md` and `docs/chroma/`.
+
 Deadline: Fri Dec 18 2026 23:59 PT = **Sat Dec 19 2026 07:59 UTC**. Nothing has been uploaded or submitted.
 
 ## Ready (verified 2026-12-16)
@@ -13,7 +16,7 @@ Deadline: Fri Dec 18 2026 23:59 PT = **Sat Dec 19 2026 07:59 UTC**. Nothing has 
 ## Needs the owner
 - [ ] OpenGame account (one account only; a second account disqualifies) and OK to publish the game publicly
 - [ ] Upload `dist/` (zip or OpenGame CLI), set title, genre (Action & adventure, or Puzzle), cover image
-      (use `docs/smoke-loop2.png` or `docs/loop2-bloom-trails.png`), short description below
+      (use `smoke-loop2.png` or `loop2-bloom-trails.png`), short description below
 - [ ] Optional: Chroma Awards Game division cross-submission (by Jan 8 07:45 UTC)
 
 ## Store text (draft)
