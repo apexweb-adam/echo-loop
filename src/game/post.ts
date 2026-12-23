@@ -38,13 +38,16 @@ const Grade = {
 export function createPost(gl: WebGLRenderer, scene: Scene, camera: Camera): Post {
   const size = gl.getDrawingBufferSize(new Vector2());
   const composer = new EffectComposer(gl, new WebGLRenderTarget(Math.max(2, size.x), Math.max(2, size.y), { type: HalfFloatType, samples: 4 }));
+  // The scene is drawn into the second target, so only that one needs multisampling; full-screen passes do not.
+  composer.renderTarget1.samples = 0;
   composer.addPass(new RenderPass(scene, camera));
-  composer.addPass(new UnrealBloomPass(new Vector2(size.x / 2, size.y / 2), 0.34, 0.55, 0.78));
+  const bloom = new UnrealBloomPass(new Vector2(size.x / 2, size.y / 2), 0.34, 0.55, 0.78);
+  composer.addPass(bloom);
   composer.addPass(new OutputPass());
   const grade = new ShaderPass(Grade);
   composer.addPass(grade);
   return {
-    resize(w, h, ratio) { composer.setPixelRatio(ratio); composer.setSize(w, h); },
+    resize(w, h, ratio) { composer.setPixelRatio(ratio); composer.setSize(w, h); bloom.setSize((w * ratio) / 2, (h * ratio) / 2); }, // half size: a quarter of the cost, and the glow looks the same
     render(dt, time, tear, flash) {
       const u = grade.uniforms as Record<string, { value: number }>;
       u.uTime!.value = time % 100; u.uTear!.value = tear; u.uFlash!.value = flash;
