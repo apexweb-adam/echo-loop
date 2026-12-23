@@ -1,6 +1,6 @@
 """Renders the submission stills and the gameplay video from the production build, frame by frame.
 
-Usage: npm run build && python3 scripts/capture.py stills | sound | clip [shards]
+Usage: npm run build && python3 scripts/capture.py stills | sound | clip | resume
 
 Everything on screen is the real game (?capture): real simulation, real renderer, real soundtrack. The player is the
 scripted pilot in src/game/pilot.ts, not a person, and the clock is advanced by hand so slow
@@ -111,10 +111,11 @@ def shard(i: int, of: int) -> None:
     total = round(LENGTH * FPS)
     start, end = total * i // of, total * (i + 1) // of
     t0 = time.time()
-    enc = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-framerate", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-pix_fmt", "yuv420p", str(WORK / f"part{i}.mp4")], stdin=subprocess.PIPE)
+    enc = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-framerate", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-pix_fmt", "yuv420p", str(unfinished := WORK / f"unfinished{i}.mp4")], stdin=subprocess.PIPE)
     with_page(lambda page: play(page, start, end, lambda n: enc.stdin.write(page.screenshot(type="jpeg", quality=95))))
     enc.stdin.close()
     if enc.wait(): raise SystemExit(f"encoder failed on part {i}")
+    unfinished.rename(WORK / f"part{i}.mp4")
     print(f"part {i}: frames {start}-{end - 1} in {time.time() - t0:.0f}s", flush=True)
 
 
@@ -129,13 +130,16 @@ def together(jobs: list[list[str]], at_once: int) -> None:
     if bad: raise SystemExit(f"{bad} capture job(s) failed")
 
 
-def clip(shards: int) -> None:
-    for old in WORK.glob("part*"): old.unlink()
-    together([["sound"], *[["shard", str(i), str(shards)] for i in range(shards)]], 2)
+def clip(shards: int, fresh: bool) -> None:
+    if fresh:
+        snapshot()
+        for old in WORK.glob("part*"): old.unlink()
+    # Finished parts stay, so an interrupted render picks up where it stopped (same snapshot of the build).
+    together([*([["sound"]] if fresh else []), *[["shard", str(i), str(shards)] for i in range(shards) if not (WORK / f"part{i}.mp4").exists()]], 2)
     (WORK / "parts.txt").write_text("".join(f"file 'part{i}.mp4'\n" for i in range(shards)))
     fade = f"afade=t=out:st={LENGTH - 1.5}:d=1.5"
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-i", str(WORK / "parts.txt"), "-i", str(WORK / "sound.wav"), "-vf", f"fade=t=in:d=0.4,fade=t=out:st={LENGTH - 0.8}:d=0.8", "-af", fade,
-                    "-c:v", "libx264", "-preset", "slow", "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", "-map_metadata", "-1", "-movflags", "+faststart", str(OUT / "gameplay.mp4")], check=True)
+                    "-c:v", "libx264", "-preset", "slow", "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", "-map_metadata", "-1", "-movflags", "+faststart", str(OUT / "gameplay.mp4")], check=True)
     print("wrote docs/chroma/gameplay.mp4")
 
 
@@ -145,7 +149,7 @@ if __name__ == "__main__":
         case ["stills"]: snapshot(); together([["still", s[0]] for s in STILLS], 2)
         case ["still", name]: still(name)
         case ["sound"]: sound()
-        case ["clip"]: snapshot(); clip(20)
-        case ["clip", n]: snapshot(); clip(int(n))
+        case ["clip"]: clip(20, True)
+        case ["resume"]: clip(20, False)
         case ["shard", i, of]: shard(int(i), int(of))
         case _: raise SystemExit(__doc__)
