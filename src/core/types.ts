@@ -117,12 +117,14 @@ export interface Bullet {
   dmg: number;
   pierce: number;
   hit: number[]; // enemy ids already hit (for pierce)
+  /** Who fired: -1 = the live player, 0.. = that echo, undefined = hostile. Presentation only. */
+  by?: number;
 }
 
 export type Status = "playing" | "loopEnd" | "roomClear" | "runOver" | "victory";
 
 export type GameEvent =
-  | { t: "shot"; ally: boolean; x: number; y: number }
+  | { t: "shot"; ally: boolean; x: number; y: number; by?: number }
   | { t: "hit"; target: "enemy" | "body" | "core"; x: number; y: number }
   | { t: "kill"; kind: EnemyKind; x: number; y: number }
   | { t: "bodyDown"; echo: number; x: number; y: number }

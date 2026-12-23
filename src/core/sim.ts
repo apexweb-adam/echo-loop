@@ -197,8 +197,8 @@ export function step(w: World, live: TickInput): void {
       b.fireCd = Math.max(2, Math.round(FIRE_CD * w.mods.fireRateMul));
       const [ax, ay] = aimVector(inp.aim);
       const dmg = b.echo >= 0 ? w.mods.echoDamageMul : 1;
-      w.bullets.push({ x: b.x + ax * 0.6, y: b.y + ay * 0.6, vx: ax * BULLET_SPEED, vy: ay * BULLET_SPEED, ttl: BULLET_TTL, ally: true, dmg, pierce: w.mods.pierce, hit: [] });
-      w.events.push({ t: "shot", ally: true, x: b.x, y: b.y });
+      w.bullets.push({ x: b.x + ax * 0.6, y: b.y + ay * 0.6, vx: ax * BULLET_SPEED, vy: ay * BULLET_SPEED, ttl: BULLET_TTL, ally: true, dmg, pierce: w.mods.pierce, hit: [], by: b.echo });
+      w.events.push({ t: "shot", ally: true, x: b.x, y: b.y, by: b.echo });
     }
   }
 

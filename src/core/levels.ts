@@ -30,7 +30,8 @@ export const LEVELS: LevelDef[] = [
     maxLoops: 3,
     walls: [],
     doors: [],
-    plates: [{ x: -13, y: 0, r: 1.6 }],
+    // Against the wall on purpose: a first-time player who just holds A still ends up standing on it.
+    plates: [{ x: -14.4, y: 0, r: 1.6 }],
     enemies: [],
     core: { x: 13, y: 0, r: 1.2, hp: 12 },
   },
