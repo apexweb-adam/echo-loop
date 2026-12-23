@@ -12,7 +12,9 @@
     "typecheck": "tsc --noEmit",
     "sim": "node --experimental-strip-types scripts/headless-run.ts",
     "smoke": "python3 scripts/browser-smoke.py",
-    "verify": "npm run typecheck && npm test && npm run build && node scripts/check-bundle.mjs && npm run smoke"
+    "capture": "python3 scripts/capture.py stills && python3 scripts/capture.py clip",
+    "offline": "node scripts/offline-file.mjs",
+    "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
     "three": "^0.187.0"

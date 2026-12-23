@@ -4,3 +4,8 @@ dist/
 .env.*
 !.env.example
 *.log
+.smoke/
+.capture/
+*.zip
+release/
+__pycache__/

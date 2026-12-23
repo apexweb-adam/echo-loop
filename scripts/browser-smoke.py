@@ -1,96 +1,148 @@
 """Headless browser smoke test for the production build.
 
-Usage: npm run build && python3 scripts/browser-smoke.py
-Serves dist/ on a local port, opens it in headless Chromium (SwiftShader WebGL),
-starts a run, plays ~6 s with keyboard/mouse input, ends the loop, picks a
-mutation and fails on any console error, page error or failed request.
-Screenshots go to docs/smoke-*.png.
+Usage: npm run build && python3 scripts/browser-smoke.py [play|run|all]
+
+Serves dist/ on a local port and opens it in headless Chromium (SwiftShader WebGL). The two parts share nothing,
+so `all` runs them side by side:
+  play  a person's first minute in real time with real key and mouse events: title, tutorial loop, the automatic
+        rewind, loop 2, core broken, room 2, early loop end, mutation pick by keyboard, pause, settings, reduced effects
+  run   the ?autopilot reference solution through all 5 rooms to the ending
+Fails on any console error, page error, failed request or request that leaves the local server.
+Screenshots go to .smoke/ (git-ignored).
 """
-import functools, http.server, io, sys, threading, time
-from PIL import Image
+import functools, http.server, io, subprocess, sys, threading, time
 from pathlib import Path
-from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
-DIST = ROOT / "dist"
+DIST, SHOTS = ROOT / "dist", ROOT / ".smoke"
+ARGS = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
 
-def serve():
+
+def serve() -> str:
     class Quiet(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *a): pass
-    handler = functools.partial(Quiet, directory=str(DIST))
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(DIST)))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
+    return f"http://127.0.0.1:{srv.server_address[1]}/"
 
-def main() -> int:
+
+def watch(page, base: str, problems: list[str]) -> None:
+    page.on("console", lambda m: problems.append(f"console: {m.text[:300]}") if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(f"pageerror: {e}"))
+    page.on("requestfailed", lambda r: problems.append(f"request failed: {r.url}"))
+    page.on("request", lambda r: problems.append(f"external request: {r.url}") if not r.url.startswith((base, "data:", "blob:")) else None)
+
+
+state = lambda page: page.evaluate("__echo()")
+
+
+def until(page, what: str, cond: str, problems: list[str], seconds: float = 45) -> bool:
+    try:
+        page.wait_for_function(f"(() => {{ const s = __echo(); return {cond}; }})()", timeout=seconds * 1000, polling=50)
+        return True
+    except Exception:
+        problems.append(f"timed out waiting for {what}: {state(page)}")
+        return False
+
+
+def play(b, base: str, problems: list[str]) -> None:
+    from PIL import Image
+    page = b.new_page(viewport={"width": 1280, "height": 720})
+    page.set_default_timeout(90000)  # software rendering on a busy machine
+    watch(page, base, problems)
+    t0 = time.time()
+    page.goto(base + "index.html", wait_until="load")
+    page.wait_for_selector("#start", timeout=20000)
+    print(f"[play] title after {time.time() - t0:.2f}s")
+    page.wait_for_timeout(700)
+    page.screenshot(path=SHOTS / "title.png")
+    if state(page)["audio"]: problems.append("audio ran before any user gesture")
+    page.keyboard.press("Enter")
+    until(page, "play mode", "s.mode === 'play'", problems)
+    until(page, "audio after the first key", "s.audio === true", problems, 10)
+    # Loop 1: walk left onto the plate; the tutorial must close the loop without another key.
+    # Prompts come and go within a second, so an observer notes them instead of a poll that could miss them.
+    page.evaluate("""{ window.__prompts = new Set(); for (const c of document.querySelectorAll('.cue')) new MutationObserver(() => c.classList.contains('on') && __prompts.add(c.classList[1])).observe(c, { attributes: true }); }""")
+    page.keyboard.down("KeyA"); page.wait_for_timeout(300)
+    img = Image.open(io.BytesIO(page.screenshot(path=SHOTS / "play.png"))).convert("RGB").resize((128, 72))
+    colours = len(img.quantize(colors=256).getcolors() or [])
+    if colours < 24: problems.append(f"canvas looks blank ({colours} colours)")
+    until(page, "the automatic rewind", "s.mode === 'rewind' || s.loop === 2", problems)
+    page.keyboard.up("KeyA")
+    until(page, "loop 2 without a menu", "s.mode === 'play' && s.loop === 2", problems)
+    # Loop 2, keyboard only: walk right and hold J; auto-aim has to find the core once the echo opens it.
+    page.keyboard.down("KeyJ"); page.keyboard.down("KeyD"); page.wait_for_timeout(500); page.keyboard.up("KeyD")
+    page.screenshot(path=SHOTS / "loop2.png")
+    until(page, "room 1 cleared by keyboard alone", "s.mode === 'clear'", problems, 60)
+    page.keyboard.up("KeyJ")
+    missing = {"ring", "tag", "aim"} - set(page.evaluate("[...__prompts]"))
+    if missing: problems.append(f"tutorial prompts never appeared: {missing}")
+    page.screenshot(path=SHOTS / "clear.png")
+    page.keyboard.press("Enter")
+    until(page, "room 2", "s.level === 'held-door' && s.mode === 'play' && s.tick > 25", problems)
+    # The mouse takes over aiming as soon as it moves.
+    page.mouse.move(900, 300); page.mouse.move(940, 320); page.mouse.down(); page.wait_for_timeout(300); page.mouse.up()
+    if state(page)["aimBy"] != "mouse": problems.append("mouse did not take over aiming")
+    page.keyboard.press("Escape")
+    until(page, "pause", "s.mode === 'paused'", problems)
+    before = state(page)["tick"]; page.wait_for_timeout(400)
+    if state(page)["tick"] != before: problems.append("the loop kept running while paused")
+    page.screenshot(path=SHOTS / "paused.png")
+    page.keyboard.press("KeyM"); page.keyboard.press("KeyV")
+    saved = page.evaluate("localStorage.getItem('echo-loop.settings.v1')")
+    if saved != '{"muted":true,"reducedEffects":true}': problems.append(f"settings not saved: {saved}")
+    if not page.evaluate("document.body.classList.contains('calm')"): problems.append("reduced effects did not reach the page")
+    page.keyboard.press("Escape")
+    until(page, "resume", "s.mode === 'play'", problems)
+    page.keyboard.press("KeyE")
+    until(page, "mutation cards", "s.mode === 'pick'", problems)
+    if page.locator(".card").count() != 3: problems.append("expected three mutation cards")
+    page.screenshot(path=SHOTS / "pick.png")
+    page.keyboard.press("ArrowRight"); page.keyboard.press("Enter")
+    until(page, "loop 2 of room 2 from a focused card", "s.mode === 'play' && s.loop === 2 && s.level === 'held-door'", problems)
+    fps = page.evaluate("new Promise(r => { let n = 0; const t = performance.now(), f = () => { n++; performance.now() - t < 1500 ? requestAnimationFrame(f) : r(n / 1.5); }; requestAnimationFrame(f); })")
+    print(f"[play] first minute ok; {colours} colours; {fps:.0f} fps on a software renderer; {time.time() - t0:.0f}s")
+
+
+def run(b, base: str, problems: list[str]) -> None:
+    page = b.new_page(viewport={"width": 960, "height": 540})
+    watch(page, base, problems)
+    t0, seen, s = time.time(), [], {}
+    page.goto(base + "index.html?autopilot", wait_until="load")
+    page.wait_for_selector("#start", timeout=20000)
+    page.keyboard.press("Enter")
+    while time.time() - t0 < 240:
+        s = state(page)
+        if s["level"] not in seen: seen.append(s["level"])
+        if s["mode"] == "won": break
+        if s["mode"] == "pick": page.keyboard.press("KeyN")
+        elif s["mode"] == "clear": page.click("#next")
+        elif s["mode"] == "over": problems.append(f"autopilot ran out of loops in {s['level']}"); break
+        page.wait_for_timeout(60)
+    page.wait_for_timeout(1500)
+    page.screenshot(path=SHOTS / "victory.png")
+    print(f"[run] mode={s.get('mode')} after {time.time() - t0:.0f}s, rooms: {', '.join(seen)}")
+    if s.get("mode") != "won" or len(seen) != 5: problems.append("autopilot did not reach the ending through all 5 rooms")
+
+
+def main(part: str) -> int:
     if not (DIST / "index.html").exists():
         print("dist/ missing: run npm run build first"); return 2
-    srv = serve()
-    url = f"http://127.0.0.1:{srv.server_address[1]}/index.html"
+    SHOTS.mkdir(exist_ok=True)
+    if part == "all":
+        codes = [p.wait() for p in [subprocess.Popen([sys.executable, __file__, x]) for x in ("play", "run")]]
+        print("SMOKE", "FAIL" if any(codes) else "PASS")
+        return int(any(codes))
+    from playwright.sync_api import sync_playwright
     problems: list[str] = []
     with sync_playwright() as p:
-        b = p.chromium.launch(args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--autoplay-policy=no-user-gesture-required"])
-        page = b.new_page(viewport={"width": 1280, "height": 720})
-        page.on("console", lambda m: problems.append(f"console.{m.type}: {m.text}") if m.type == "error" else None)
-        page.on("pageerror", lambda e: problems.append(f"pageerror: {e}"))
-        page.on("requestfailed", lambda r: problems.append(f"requestfailed: {r.url}"))
-        t0 = time.time()
-        page.goto(url, wait_until="load")
-        page.wait_for_selector("#start", timeout=15000)
-        print(f"title visible after {time.time()-t0:.2f}s")
-        page.wait_for_timeout(1200)
-        page.screenshot(path=str(ROOT / "docs/smoke-title.png"))
-        page.click("#start")
-        page.wait_for_timeout(500)
-        page.mouse.move(900, 300)
-        page.keyboard.down("KeyW"); page.mouse.down(); page.wait_for_timeout(1500)
-        page.keyboard.up("KeyW"); page.keyboard.down("KeyD"); page.wait_for_timeout(1500)
-        page.keyboard.press("Space"); page.keyboard.up("KeyD"); page.mouse.up()
-        page.wait_for_timeout(3000)
-        hud = page.evaluate("!document.getElementById('hud').classList.contains('hidden')")
-        if not hud: problems.append("HUD hidden during play")
-        loop_txt = page.inner_text("#loop")
-        # rendered frame must not be a flat colour (read from a screenshot: WebGL buffer is not preserved)
-        shot = page.screenshot(path=str(ROOT / "docs/smoke-play.png"), clip={"x": 0, "y": 80, "width": 1280, "height": 560})
-        img = Image.open(io.BytesIO(shot)).convert("RGB").resize((128, 56))
-        uniq = len(img.quantize(colors=256, method=Image.Quantize.MEDIANCUT).getcolors() or [])
-        if uniq < 8: problems.append(f"canvas looks blank ({uniq} colours)")
-        page.keyboard.press("KeyE")
-        page.wait_for_timeout(1500)
-        picked = page.locator(".card").count()
-        page.screenshot(path=str(ROOT / "docs/smoke-pick.png"))
-        if picked == 0: problems.append("no mutation cards after ending the loop")
-        else:
-            page.keyboard.press("Digit1"); page.wait_for_timeout(2500)
-            page.screenshot(path=str(ROOT / "docs/smoke-loop2.png"))
-        fps = page.evaluate("""() => new Promise(r => { let n=0; const t=performance.now(); const f=()=>{ n++; if (performance.now()-t<2000) requestAnimationFrame(f); else r(n/2); }; requestAnimationFrame(f); })""")
-        print(f"loop HUD: {loop_txt!r}; distinct colours in play frame: {uniq}; mutation cards: {picked}; headless fps (SwiftShader, CPU): {fps:.0f}")
-        # Phase 2: full run with the test-only autopilot (?autopilot), through every room to the victory screen.
-        page2 = b.new_page(viewport={"width": 1280, "height": 720})
-        page2.on("pageerror", lambda e: problems.append(f"pageerror (autopilot): {e}"))
-        page2.on("console", lambda m: problems.append(f"console.{m.type} (autopilot): {m.text}") if m.type == "error" else None)
-        page2.goto(url + "?autopilot", wait_until="load")
-        page2.wait_for_selector("#start", timeout=15000)
-        page2.click("#start")
-        seen, t1, state = [], time.time(), {}
-        while time.time() - t1 < 240:
-            state = page2.evaluate("window.__echo()")
-            tag = f"{state['level']}:{state['mode']}"
-            if not seen or seen[-1] != tag: seen.append(tag)
-            if state["mode"] == "won": break
-            if state["mode"] == "pick": page2.keyboard.press("KeyN")
-            elif state["mode"] == "clear": page2.keyboard.press("Enter")
-            elif state["mode"] == "over": problems.append(f"autopilot ran out of loops in {state['level']}"); break
-            page2.wait_for_timeout(150)
-        page2.screenshot(path=str(ROOT / "docs/smoke-victory.png"))
-        rooms = sorted({t.split(":")[0] for t in seen})
-        print(f"autopilot: reached mode={state.get('mode')} after {time.time()-t1:.0f}s, rooms visited {len(rooms)}: {', '.join(rooms)}")
-        if state.get("mode") != "won": problems.append("autopilot run did not reach the victory screen")
+        b = p.chromium.launch(args=ARGS)
+        try: {"play": play, "run": run}[part](b, serve(), problems)
+        except Exception as e: problems.append(f"{type(e).__name__}: {str(e)[:400]}")
         b.close()
-    srv.shutdown()
-    for pr in problems: print("PROBLEM", pr)
-    print("SMOKE", "FAIL" if problems else "PASS")
+    for x in dict.fromkeys(problems): print(f"[{part}] PROBLEM {x}")
     return 1 if problems else 0
 
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "all"))
