@@ -1,6 +1,6 @@
 import { defineConfig } from "vite";
 
-// Static build with relative paths so the game runs from any folder (OpenGame hosts the static files).
+// Static build with relative paths so the game runs from any folder (any static host will do).
 export default defineConfig({
   base: "./",
   build: {
@@ -9,7 +9,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 500,
     rollupOptions: {
       output: {
-        // three.js split into core + WebGL renderer chunks (parallel, long-cached, each < 500 kB); bloom post-processing is lazy-loaded (see src/game/bloom.ts).
+        // three.js split into core + WebGL renderer chunks (parallel, long-cached, each < 500 kB); bloom post-processing is lazy-loaded (see src/game/post.ts).
         manualChunks(id: string) {
           if (id.includes("node_modules/three/build/three.core")) return "three-core";
           if (id.includes("node_modules/three/") && !id.includes("/examples/")) return "three-webgl";

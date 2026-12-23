@@ -1,336 +1,195 @@
-import * as THREE from "three";
-import type { BloomChain } from "./bloom.ts";
+import { NeutralToneMapping, Color, DirectionalLight, Fog, HemisphereLight, Mesh, MeshBasicMaterial, Plane, PointLight, Raycaster, RingGeometry, Scene, Vector2, Vector3, WebGLRenderer, AdditiveBlending } from "three";
 import { aimVector } from "../core/input.ts";
-import { buildRibbon, ribbonIndices, TrailBuffer } from "./trails.ts";
+import { player } from "../core/sim.ts";
 import type { GameEvent, World } from "../core/types.ts";
+import { Actors, type Moment } from "./actors.ts";
+import { CameraRig } from "./camera.ts";
+import { Fx } from "./fx.ts";
+import { glowTexture, vec3 } from "./materials.ts";
+import { C, echoColor } from "./palette.ts";
+import type { Post } from "./post.ts";
+import { Stage } from "./stage.ts";
 
-/** Sim (x, y) -> world (x, 0, -y): sim "up" is screen up with the camera behind and above. */
-const V = (x: number, y: number, h = 0) => new THREE.Vector3(x, h, -y);
+export interface FrameState extends Moment {
+  /** Loop time left, 0..1, shown on the arena edge. */
+  clock: number;
+  /** 0..1 strength of the tape-rewind look. */
+  tear: number;
+  /** Where the player points, in sim units; null hides the reticle. */
+  aim: { x: number; y: number } | null;
+}
 
-const ECHO_COLORS = [0x39d2ff, 0x5cf2c4, 0x8b9cff, 0xc38bff, 0x6bffea, 0x9fd4ff];
-const MAX_BULLETS = 512;
-const MAX_SPARKS = 256;
-const TRAIL_LEN = 48;
-const TRAIL_HALF_WIDTH = 0.22;
-const RIBBON_INDEX = ribbonIndices(TRAIL_LEN);
-
-interface Spark { x: number; y: number; vx: number; vy: number; life: number; color: THREE.Color }
+/** Quality steps, dropped one at a time when frames stay slow: full, native pixels, no post-processing. */
+const QUALITY = [{ ratio: 2, post: true }, { ratio: 1, post: true }, { ratio: 1, post: false }] as const;
 
 export class Renderer {
-  readonly gl: THREE.WebGLRenderer;
-  readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(42, 1, 0.1, 200);
-  private room = new THREE.Group();
-  private actors = new THREE.Group();
-  private bodyMeshes: THREE.Mesh[] = [];
-  private enemyMeshes: THREE.Mesh[] = [];
-  private plateMeshes: THREE.Mesh[] = [];
-  private doorMeshes: THREE.Mesh[] = [];
-  private core!: THREE.Mesh;
-  private shield!: THREE.Mesh;
-  private allyBullets: THREE.InstancedMesh;
-  private enemyBullets: THREE.InstancedMesh;
-  private sparkMesh: THREE.InstancedMesh;
-  private sparks: Spark[] = [];
-  private builtFor = "";
-  private shake = 0;
-  private tmp = new THREE.Object3D();
-  private ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  private ray = new THREE.Raycaster();
-  private composer: BloomChain["composer"] | null = null;
-  private bloom: BloomChain["bloom"] | null = null;
-  private trails: TrailBuffer[] = [];
-  private trailLines: THREE.Mesh[] = [];
-  private ribbonXY = new Float32Array(TRAIL_LEN * 4);
-  private ribbonFade = new Float32Array(TRAIL_LEN * 2);
-  /** Accessibility: no bloom, no screen shake, fewer sparks. Toggled from settings. */
-  reducedEffects = false;
-  private lastTick = -1;
-  private slowMs = 0;
-  /** true once bloom was auto-disabled because frames were too slow (CPU / weak GPU). */
-  bloomOff = false;
+  readonly gl: WebGLRenderer;
+  readonly scene = new Scene();
+  readonly rig = new CameraRig();
+  readonly fx: Fx;
+  private stage = new Stage();
+  private actors: Actors;
+  private post: Post | null = null;
+  private lamp = new PointLight(0xffc27a, 9, 12, 1.6);
+  private coreLamp = new PointLight(0xffc67a, 10, 16, 1.7);
+  private reticle: Mesh;
+  private ground = new Plane(new Vector3(0, 1, 0), 0);
+  private ray = new Raycaster();
+  private time = 0;
+  private flash = 0;
+  private slow = 0;
+  private quality = 0;
+  /** Capture mode: never trade quality for speed. */
+  pinned = false;
+  /** Capture mode: advance everything but skip the GPU work for frames nobody will look at. */
+  blind = false;
+  private reducedFlag = false;
 
   constructor(canvas: HTMLCanvasElement) {
-    this.gl = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-    this.gl.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.gl.toneMapping = THREE.ACESFilmicToneMapping;
-    this.gl.toneMappingExposure = 1.25;
-    this.scene.background = new THREE.Color(0x07080d);
-    this.scene.fog = new THREE.Fog(0x07080d, 30, 70);
-    this.scene.add(new THREE.HemisphereLight(0xa8c4ff, 0x1a1030, 1.6));
-    const key = new THREE.DirectionalLight(0xffffff, 1.4);
-    key.position.set(-8, 20, 10);
-    this.scene.add(key);
-    this.scene.add(this.room, this.actors);
-    const bulletGeo = new THREE.SphereGeometry(0.16, 8, 6);
-    this.allyBullets = new THREE.InstancedMesh(bulletGeo, new THREE.MeshBasicMaterial({ color: 0x9ff3ff }), MAX_BULLETS);
-    this.enemyBullets = new THREE.InstancedMesh(bulletGeo, new THREE.MeshBasicMaterial({ color: 0xff6b5c }), MAX_BULLETS);
-    this.sparkMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), new THREE.MeshBasicMaterial({ color: 0xffffff }), MAX_SPARKS);
-    for (const m of [this.allyBullets, this.enemyBullets, this.sparkMesh]) { m.frustumCulled = false; m.count = 0; this.scene.add(m); }
-    this.loadBloom();
+    this.gl = new WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    this.gl.toneMapping = NeutralToneMapping;
+    this.gl.toneMappingExposure = 1.05;
+    this.scene.background = new Color(C.bg);
+    this.scene.fog = new Fog(C.bg, 45, 120);
+    this.scene.add(new HemisphereLight(0x8fb0ff, 0x140a2a, 1.1));
+    const key = new DirectionalLight(0xdfe8ff, 1.5);
+    key.position.set(-9, 18, 8);
+    this.scene.add(key, this.lamp, this.coreLamp, this.stage.group);
+    const glow = glowTexture();
+    this.fx = new Fx(this.scene, glow);
+    this.fx.bindFloor(this.stage.floorUniforms);
+    this.actors = new Actors(this.fx);
+    this.scene.add(this.actors.group);
+    this.reticle = new Mesh(new RingGeometry(0.34, 0.42, 4, 1).rotateX(-Math.PI / 2), new MeshBasicMaterial({ color: new Color(C.youHot), transparent: true, opacity: 0.9, blending: AdditiveBlending, depthWrite: false }));
+    this.reticle.renderOrder = 6;
+    this.scene.add(this.reticle);
     this.resize();
+    import("./post.ts").then(({ createPost }) => { this.post = createPost(this.gl, this.scene, this.rig.camera); this.resize(); }).catch(() => { this.post = null; });
   }
 
-  /** Lazy-load the bloom chain (separate chunk); plain rendering is used until it is ready or if it fails. */
-  private loadBloom(): void {
-    import("./bloom.ts")
-      .then(({ createBloom }) => {
-        const size = new THREE.Vector2();
-        this.gl.getSize(size);
-        const chain = createBloom(this.gl, this.scene, this.camera, size.x, size.y);
-        this.composer = chain.composer;
-        this.bloom = chain.bloom;
-        this.resize();
-      })
-      .catch(() => { this.composer = null; this.bloom = null; });
-  }
+  get ready(): boolean { return this.post !== null; }
+  /** Accessibility: no bloom, tearing, shake or camera sway, far fewer particles. */
+  get reducedEffects(): boolean { return this.reducedFlag; }
+  set reducedEffects(on: boolean) { this.reducedFlag = on; this.fx.reduced = on; this.actors.reduced = on; this.rig.still = on; }
 
   resize(): void {
-    const w = window.innerWidth, h = window.innerHeight;
+    const w = window.innerWidth, h = window.innerHeight, ratio = Math.min(window.devicePixelRatio, QUALITY[this.quality]!.ratio);
+    this.gl.setPixelRatio(ratio);
     this.gl.setSize(w, h, false);
-    this.composer?.setSize(w, h);
-    this.composer?.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.bloom?.resolution.set(w, h);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.frame(this.builtW, this.builtH);
+    this.post?.resize(w, h, ratio);
+    this.rig.resize(w / Math.max(1, h));
   }
 
-  private builtW = 32;
-  private builtH = 18;
-
-  /** Fit the whole arena on screen whatever the aspect ratio. */
-  private frame(w: number, h: number): void {
-    const fov = THREE.MathUtils.degToRad(this.camera.fov);
-    const needH = (h + 4) / 2 / Math.tan(fov / 2);
-    const needW = (w + 4) / 2 / Math.tan(fov / 2) / this.camera.aspect;
-    const dist = Math.max(needH, needW) * 1.02;
-    const tilt = THREE.MathUtils.degToRad(28);
-    this.camera.position.set(0, Math.cos(tilt) * dist, Math.sin(tilt) * dist);
-    this.camera.lookAt(0, 0, 0.6);
-  }
-
-  /** Screen pixel -> sim coordinates on the floor plane. */
   screenToSim(px: number, py: number): { x: number; y: number } {
-    const ndc = new THREE.Vector2((px / window.innerWidth) * 2 - 1, -(py / window.innerHeight) * 2 + 1);
-    this.ray.setFromCamera(ndc, this.camera);
-    const hit = new THREE.Vector3();
-    this.ray.ray.intersectPlane(this.ground, hit);
-    return { x: hit.x, y: -hit.z };
+    this.ray.setFromCamera(new Vector2((px / window.innerWidth) * 2 - 1, -(py / window.innerHeight) * 2 + 1), this.rig.camera);
+    const hit = new Vector3();
+    return this.ray.ray.intersectPlane(this.ground, hit) ? { x: hit.x, y: -hit.z } : { x: 0, y: 0 };
+  }
+  /** Sim position (at height h) -> CSS pixels, for prompts that live in the scene. */
+  project(x: number, y: number, h = 0): { x: number; y: number } {
+    const v = vec3(x, y, h).project(this.rig.camera);
+    return { x: ((v.x + 1) / 2) * window.innerWidth, y: ((1 - v.y) / 2) * window.innerHeight };
   }
 
-  private build(w: World): void {
-    const L = w.level;
-    this.room.clear();
-    this.builtW = L.w;
-    this.builtH = L.h;
-    this.frame(L.w, L.h);
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(L.w, L.h), new THREE.MeshStandardMaterial({ color: 0x1a2044, roughness: 0.85, metalness: 0.1 }));
-    floor.rotation.x = -Math.PI / 2;
-    this.room.add(floor);
-    const grid = new THREE.GridHelper(Math.max(L.w, L.h), Math.max(L.w, L.h), 0x2a3370, 0x171d44);
-    grid.position.y = 0.01;
-    (grid.material as THREE.Material).transparent = true;
-    (grid.material as THREE.Material).opacity = 0.5;
-    this.room.add(grid);
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x2b3266, roughness: 0.5, metalness: 0.3, emissive: 0x0a0d26 });
-    const border = [
-      { x: 0, y: L.h / 2 + 0.5, w: L.w + 2, h: 1 }, { x: 0, y: -L.h / 2 - 0.5, w: L.w + 2, h: 1 },
-      { x: L.w / 2 + 0.5, y: 0, w: 1, h: L.h }, { x: -L.w / 2 - 0.5, y: 0, w: 1, h: L.h },
-    ];
-    for (const R of [...border, ...L.walls]) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(R.w, 1.2, R.h), wallMat);
-      m.position.copy(V(R.x, R.y, 0.6));
-      this.room.add(m);
-    }
-    this.doorMeshes = L.doors.map((d) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(d.w, 1.2, d.h), new THREE.MeshStandardMaterial({ color: 0xc38bff, emissive: 0x6a2bbf, emissiveIntensity: 0.8, transparent: true, opacity: 0.85 }));
-      m.position.copy(V(d.x, d.y, 0.6));
-      this.room.add(m);
-      return m;
-    });
-    this.plateMeshes = L.plates.map((p) => {
-      const color = p.shield === false ? 0xc38bff : 0x39d2ff;
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(p.r, p.r, 0.08, 40), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.05, transparent: true, opacity: 0.45 }));
-      m.position.copy(V(p.x, p.y, 0.04));
-      this.room.add(m);
-      return m;
-    });
-    this.core = new THREE.Mesh(new THREE.IcosahedronGeometry(L.core.r, 1), new THREE.MeshStandardMaterial({ color: 0xffa15c, emissive: 0xff6a1f, emissiveIntensity: 0.7, flatShading: true }));
-    this.core.position.copy(V(L.core.x, L.core.y, 1));
-    this.shield = new THREE.Mesh(new THREE.SphereGeometry(L.core.r * 1.7, 32, 16), new THREE.MeshBasicMaterial({ color: 0x39d2ff, transparent: true, opacity: 0.18, depthWrite: false }));
-    this.shield.position.copy(this.core.position);
-    this.room.add(this.core, this.shield);
-    this.builtFor = `${w.levelIndex}`;
+  enterRoom(w: World, animate: boolean): void {
+    this.stage.build(w.level, animate && !this.reducedFlag);
+    this.actors.build(w);
+    this.rig.arena(w.level.w, w.level.h);
+    this.fx.clear();
   }
 
-  private syncActors(w: World): void {
-    while (this.bodyMeshes.length < w.bodies.length) {
-      const m = new THREE.Mesh(new THREE.CapsuleGeometry(0.38, 0.6, 4, 12), new THREE.MeshStandardMaterial({ transparent: true }));
-      const nose = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.5, 10), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-      nose.rotation.z = -Math.PI / 2;
-      nose.position.set(0.55, 0, 0);
-      const pivot = new THREE.Group();
-      pivot.add(nose);
-      pivot.name = "aim";
-      m.add(pivot);
-      this.actors.add(m);
-      this.bodyMeshes.push(m);
-    }
-    this.bodyMeshes.forEach((m, i) => {
-      const b = w.bodies[i];
-      m.visible = !!b;
-      if (!b) return;
-      const mat = m.material as THREE.MeshStandardMaterial;
-      const isPlayer = b.echo < 0;
-      const c = isPlayer ? 0xff8a3d : ECHO_COLORS[b.echo % ECHO_COLORS.length]!;
-      mat.color.setHex(c);
-      mat.emissive.setHex(c);
-      mat.emissiveIntensity = isPlayer ? 0.45 : 0.6;
-      mat.opacity = b.alive ? (isPlayer ? 1 : 0.55) : 0.12;
-      const blink = b.invuln > 0 && Math.floor(b.invuln / 4) % 2 === 0;
-      m.visible = !blink;
-      m.position.copy(V(b.x, b.y, 0.75));
-      m.rotation.z = b.alive ? 0 : Math.PI / 2;
-      const [ax, ay] = aimVector(b.aim);
-      m.getObjectByName("aim")!.rotation.y = Math.atan2(ay, ax);
-    });
-    while (this.enemyMeshes.length < w.enemies.length) {
-      const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.55), new THREE.MeshStandardMaterial({ color: 0xff4d5e, emissive: 0xb0102a, emissiveIntensity: 0.8, flatShading: true }));
-      this.actors.add(m);
-      this.enemyMeshes.push(m);
-    }
-    this.enemyMeshes.forEach((m, i) => {
-      const e = w.enemies[i];
-      m.visible = !!e && e.alive && e.spawned;
-      if (!e || !m.visible) return;
-      m.position.copy(V(e.x, e.y, e.kind === "drone" ? 0.9 : 0.8));
-      m.scale.setScalar(e.kind === "sentinel" ? 1.35 : 1);
-      m.rotation.y += e.kind === "drone" ? 0.12 : 0.02;
-    });
+  /** You split from your past: one burst per self, all from the same spot. */
+  splitAt(w: World): void {
+    const { x, y } = w.level.spawn;
+    this.fx.ripple(x, y, C.you, 1.1);
+    this.fx.burst(x, y, C.you, 18, 7);
+    w.recordings.forEach((_, i) => { this.fx.burst(x, y, echoColor(i), 16, 9); });
+    if (w.recordings.length) { this.fx.ripple(x, y, echoColor(w.recordings.length - 1), 1.6); this.fx.shock(x, y, echoColor(w.recordings.length - 1), 3.2); }
   }
 
-  /** Fading, tapering ghost ribbons behind every echo (bodies with echo >= 0). Render only. */
-  private syncTrails(w: World): void {
-    if (w.tick < this.lastTick) for (const t of this.trails) t.clear();
-    this.lastTick = w.tick;
-    while (this.trails.length < w.bodies.length) {
-      this.trails.push(new TrailBuffer(TRAIL_LEN));
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(TRAIL_LEN * 2 * 3), 3));
-      geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(TRAIL_LEN * 2 * 3), 3));
-      geo.setIndex(new THREE.BufferAttribute(RIBBON_INDEX, 1));
-      geo.setDrawRange(0, 0);
-      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 1;
-      this.actors.add(mesh);
-      this.trailLines.push(mesh);
-    }
-    const c = new THREE.Color();
-    w.bodies.forEach((b, i) => {
-      const mesh = this.trailLines[i]!;
-      if (!b || b.echo < 0 || !b.alive) { mesh.visible = false; this.trails[i]!.clear(); return; }
-      this.trails[i]!.push(b.x, b.y);
-      const pts = this.trails[i]!.points();
-      const verts = buildRibbon(pts, TRAIL_HALF_WIDTH, this.ribbonXY, this.ribbonFade);
-      const pos = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
-      const col = mesh.geometry.getAttribute("color") as THREE.BufferAttribute;
-      c.set(ECHO_COLORS[b.echo % ECHO_COLORS.length]!);
-      const gain = this.reducedEffects ? 0.7 : 1.3;
-      for (let v = 0; v < verts; v++) {
-        pos.setXYZ(v, this.ribbonXY[v * 2]!, 0.06, -this.ribbonXY[v * 2 + 1]!);
-        const a = this.ribbonFade[v]! * gain;
-        col.setXYZ(v, c.r * a, c.g * a, c.b * a);
-      }
-      pos.needsUpdate = true;
-      col.needsUpdate = true;
-      mesh.geometry.setDrawRange(0, Math.max(0, pts.length - 1) * 6);
-      mesh.visible = verts > 0;
-    });
+  /** The run is over and won: every echo lets go and comes home. */
+  release(w: World): void {
+    const me = player(w);
+    for (const b of w.bodies) if (b.echo >= 0) this.fx.stream(b.x, b.y, { x: me.x, y: me.y, h: 1 }, echoColor(b.echo), 60);
   }
 
-  private syncBullets(w: World): void {
-    let a = 0, e = 0;
-    for (const b of w.bullets) {
-      this.tmp.position.copy(V(b.x, b.y, 0.8));
-      this.tmp.updateMatrix();
-      if (b.ally && a < MAX_BULLETS) this.allyBullets.setMatrixAt(a++, this.tmp.matrix);
-      else if (!b.ally && e < MAX_BULLETS) this.enemyBullets.setMatrixAt(e++, this.tmp.matrix);
-    }
-    this.allyBullets.count = a;
-    this.enemyBullets.count = e;
-    this.allyBullets.instanceMatrix.needsUpdate = true;
-    this.enemyBullets.instanceMatrix.needsUpdate = true;
-  }
-
-  burst(x: number, y: number, color: number, n: number, speed = 0.18): void {
-    if (this.reducedEffects) n = Math.ceil(n / 3);
-    for (let i = 0; i < n && this.sparks.length < MAX_SPARKS; i++) {
-      const a = Math.random() * Math.PI * 2, s = speed * (0.4 + Math.random());
-      this.sparks.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, color: new THREE.Color(color) });
-    }
-  }
-
-  onEvents(events: GameEvent[]): void {
+  onEvents(events: GameEvent[], w: World): void {
+    const fx = this.fx, rig = this.rig;
     for (const ev of events) {
-      if (ev.t === "hit") this.burst(ev.x, ev.y, ev.target === "core" ? 0xffa15c : ev.target === "body" ? 0xff8a3d : 0xff4d5e, 5);
-      if (ev.t === "kill") { this.burst(ev.x, ev.y, 0xff4d5e, 24, 0.25); this.shake = Math.max(this.shake, 0.25); }
-      if (ev.t === "bodyDown") { this.burst(ev.x, ev.y, ev.echo < 0 ? 0xff8a3d : 0x39d2ff, 30, 0.3); this.shake = 0.4; }
-      if (ev.t === "echoBurst") this.burst(ev.x, ev.y, 0x9ff3ff, 50, 0.45);
-      if (ev.t === "roomClear" || ev.t === "victory") this.shake = 0.6;
+      switch (ev.t) {
+        case "shot": {
+          if (!ev.ally) { fx.burst(ev.x, ev.y, C.hostile, 4, 4, { life: 0.25 }); break; }
+          const b = w.bodies.find((o) => o.echo === ev.by), [ax, ay] = aimVector(b?.aim ?? 0), you = ev.by === -1;
+          fx.burst(ev.x + ax * 0.9, ev.y + ay * 0.9, you ? C.youHot : echoColor(ev.by ?? 0), you ? 4 : 2, 9, { dir: [ax, ay], spread: 0.5, life: 0.16, up: 1 });
+          if (you) rig.kick(-ax, -ay, 0.05);
+          break;
+        }
+        case "hit":
+          if (ev.target === "core") { this.stage.hitCore(); fx.burst(ev.x, ev.y, 0xffd48a, 7, 10, { h: this.stage.coreHeight, life: 0.4 }); rig.shake(0.07); }
+          else if (ev.target === "enemy") fx.burst(ev.x, ev.y, 0xff8fb8, 6, 8, { life: 0.3 });
+          else {
+            const you = Math.hypot(player(w).x - ev.x, player(w).y - ev.y) < 0.01;
+            fx.burst(ev.x, ev.y, you ? C.you : C.shield, 14, 9);
+            if (you) { rig.shake(0.5); fx.ripple(ev.x, ev.y, C.hostile, 0.9); this.flash = Math.max(this.flash, 0.1); }
+          }
+          break;
+        case "kill": fx.burst(ev.x, ev.y, C.hostile, 34, 13, { up: 6, life: 0.7 }); fx.burst(ev.x, ev.y, 0xffffff, 8, 16, { life: 0.25 }); fx.ripple(ev.x, ev.y, C.hostile, 0.8); fx.shock(ev.x, ev.y, C.hostile, 1.6); rig.shake(0.22); break;
+        case "bodyDown": {
+          const color = ev.echo < 0 ? C.you : echoColor(ev.echo);
+          fx.burst(ev.x, ev.y, color, 46, 12, { up: 7, life: 0.9 }); fx.ripple(ev.x, ev.y, color, 1.2); rig.shake(ev.echo < 0 ? 0.7 : 0.25);
+          break;
+        }
+        case "echoBurst": fx.shock(ev.x, ev.y, C.shield, 4); fx.burst(ev.x, ev.y, 0xb5f1ff, 60, 18, { up: 6 }); rig.shake(0.35); break;
+        case "plate": {
+          const p = w.level.plates[ev.index]!, color = p.shield === false ? C.door : C.shield;
+          if (ev.pressed) { fx.ripple(p.x, p.y, color, 1.3); fx.burst(p.x, p.y, color, 16, 6, { up: 9, h: 0.2 }); }
+          break;
+        }
+        case "shield": if (!ev.up) { fx.ripple(w.level.core.x, w.level.core.y, C.core, 1.2); rig.shake(0.12); } break;
+        case "roomClear": case "victory": {
+          const k = w.level.core, h = this.stage.coreHeight;
+          this.stage.breakCore();
+          fx.burst(k.x, k.y, 0xffd48a, 130, 22, { up: 12, life: 1.3, size: 0.5, h }); fx.burst(k.x, k.y, 0xffffff, 60, 30, { up: 10, life: 0.6, h }); fx.burst(k.x, k.y, C.shield, 60, 15, { up: 12, life: 1.5, h });
+          fx.shock(k.x, k.y, 0xffc56b, 7); fx.shock(k.x, k.y, 0xffffff, 3.5); fx.ripple(k.x, k.y, 0xffc56b, 2.6);
+          rig.shake(0.95); this.flash = 0.75;
+          break;
+        }
+        default: break;
+      }
+    }
+    // Shots die on a sealed core without an event: read it off the bullets so the shield can answer.
+    if (!w.core.vulnerable) {
+      const k = w.level.core;
+      for (const b of w.bullets) if (b.ally && Math.hypot(b.x - k.x, b.y - k.y) < k.r + 0.55) { this.stage.blockShot(); fx.burst(b.x, b.y, C.shield, 3, 6, { life: 0.22 }); }
     }
   }
 
-  draw(w: World, dt: number): void {
-    if (this.builtFor !== `${w.levelIndex}`) this.build(w);
-    this.syncActors(w);
-    this.syncBullets(w);
-    this.syncTrails(w);
-    w.level.doors.forEach((d, i) => {
-      const open = w.plates[d.plate] === true;
-      const m = this.doorMeshes[i]!;
-      m.scale.y = THREE.MathUtils.lerp(m.scale.y, open ? 0.05 : 1, 0.25);
-      m.position.y = 0.6 * m.scale.y;
+  draw(w: World, f: FrameState, dt: number): void {
+    this.time += dt;
+    if (this.stage.key !== w.level.id) this.enterRoom(w, false);
+    const me = player(w), prev = f.prevBodies[w.bodies.length - 1], px = prev ? prev.x + (me.x - prev.x) * f.alpha : me.x, py = prev ? prev.y + (me.y - prev.y) * f.alpha : me.y;
+    const K = w.level.core;
+    this.stage.update(w, dt, f.clock, f.tear > 0 ? -2.6 * f.tear : 0.035, this.reducedFlag);
+    this.stage.decayShield(dt);
+    this.actors.update(w, f, dt);
+    this.fx.glow(K.x, K.y, K.r * 9, w.core.vulnerable ? 0xffa640 : C.shield, 0.26 * this.stage.coreGlow);
+    this.lamp.position.copy(vec3(px, py, 3.6));
+    this.coreLamp.position.copy(vec3(K.x, K.y, 3));
+    this.coreLamp.intensity = (w.core.vulnerable ? 26 : 8) * this.stage.coreGlow;
+    this.reticle.visible = f.aim !== null;
+    if (f.aim) { this.reticle.position.copy(vec3(f.aim.x, f.aim.y, 0.09)); this.reticle.rotation.y = this.time * 0.8; }
+    this.fx.update(dt);
+    this.flash = this.reducedFlag ? 0 : Math.max(0, this.flash - dt * 2.8);
+    this.rig.update(dt, px, py);
+
+    if (!this.pinned && this.post && !this.reducedFlag && QUALITY[this.quality]!.post) {
+      this.slow = dt > 0.036 ? this.slow + dt : Math.max(0, this.slow - dt * 2);
+      if (this.slow > 1.4) { this.slow = 0; this.quality++; if (window.devicePixelRatio <= 1 && this.quality === 1) this.quality++; this.resize(); }
+    }
+    if (this.blind) return;
+    this.rig.shaken(() => {
+      if (this.post && !this.reducedFlag && QUALITY[this.quality]!.post) this.post.render(dt, this.time, f.tear, this.flash);
+      else this.gl.render(this.scene, this.rig.camera);
     });
-    this.plateMeshes.forEach((m, i) => {
-      const mat = m.material as THREE.MeshStandardMaterial;
-      mat.emissiveIntensity = THREE.MathUtils.lerp(mat.emissiveIntensity, w.plates[i] ? 1.4 : 0.05, 0.2);
-      mat.opacity = w.plates[i] ? 1 : 0.45;
-      m.scale.setScalar(w.mods.plateRadiusMul);
-    });
-    const t = performance.now() / 1000;
-    this.core.rotation.y = t * (w.core.vulnerable ? 2.2 : 0.6);
-    this.core.scale.setScalar(0.6 + 0.4 * Math.max(0, w.core.hp / w.core.maxHp));
-    (this.shield.material as THREE.MeshBasicMaterial).opacity = THREE.MathUtils.lerp((this.shield.material as THREE.MeshBasicMaterial).opacity, w.core.vulnerable ? 0 : 0.2 + 0.05 * Math.sin(t * 4), 0.2);
-    let k = 0;
-    this.sparks = this.sparks.filter((s) => (s.life -= dt * 1.8) > 0);
-    for (const s of this.sparks) {
-      s.x += s.vx; s.y += s.vy; s.vx *= 0.92; s.vy *= 0.92;
-      this.tmp.position.copy(V(s.x, s.y, 0.8));
-      this.tmp.scale.setScalar(s.life);
-      this.tmp.updateMatrix();
-      this.sparkMesh.setMatrixAt(k, this.tmp.matrix);
-      this.sparkMesh.setColorAt(k, s.color);
-      k++;
-    }
-    this.sparkMesh.count = k;
-    this.sparkMesh.instanceMatrix.needsUpdate = true;
-    if (this.sparkMesh.instanceColor) this.sparkMesh.instanceColor.needsUpdate = true;
-    this.tmp.scale.setScalar(1);
-    const base = this.camera.position.clone();
-    if (this.reducedEffects) this.shake = 0;
-    if (this.shake > 0) {
-      this.camera.position.x += (Math.random() - 0.5) * this.shake;
-      this.camera.position.z += (Math.random() - 0.5) * this.shake;
-      this.shake = Math.max(0, this.shake - dt * 1.5);
-    }
-    if (this.composer && !this.bloomOff) {
-      // adaptive quality: after ~1.5 s of >45 ms frames, drop post-processing for good
-      this.slowMs = dt > 0.045 ? this.slowMs + dt * 1000 : Math.max(0, this.slowMs - dt * 1000);
-      if (this.slowMs > 1500) this.bloomOff = true;
-    }
-    if (this.composer && !this.bloomOff && !this.reducedEffects) this.composer.render(dt); else this.gl.render(this.scene, this.camera);
-    this.camera.position.copy(base);
   }
 }

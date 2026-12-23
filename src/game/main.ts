@@ -1,262 +1,470 @@
-import { encodeAim, encodeMove, IDLE, type TickInput } from "../core/input.ts";
+import { aimVector, encodeAim, encodeMove, moveVector, type TickInput } from "../core/input.ts";
+import { LEVELS } from "../core/levels.ts";
 import { mutationById } from "../core/mutations.ts";
-import { createWorld, nextLoop, nextRoom, player, retryRoom, score, step, TPS } from "../core/sim.ts";
+import { createWorld, DASH_TICKS, nextLoop, nextRoom, player, retryRoom, score, step, TPS } from "../core/sim.ts";
 import { SOLUTIONS, scripted } from "../core/solutions.ts";
 import type { World } from "../core/types.ts";
-import { Music, Sfx } from "./audio.ts";
+import type { Pose } from "./actors.ts";
+import { AudioEngine } from "./audio.ts";
+import { Cues } from "./cues.ts";
+import { ICONS, key, logoSvg, svgText } from "./glyphs.ts";
+import { guideFor, isGuided, shouldAutoClose } from "./guide.ts";
 import { coachLine } from "./hints.ts";
+import { Recorder } from "./history.ts";
+import { keyboardAim, keyboardTarget } from "./keyaim.ts";
 import { intensityFor } from "./music.ts";
-import { Renderer } from "./render.ts";
+import { MUTATION_ICONS } from "./mutation-icons.ts";
+import { C } from "./palette.ts";
+import { Renderer, type FrameState } from "./render.ts";
 import { loadSettings, saveSettings, toggle, type Settings } from "./settings.ts";
+import { fitUi } from "./ui.ts";
+import { drawJourney, drawTape, type Journey } from "./tape.ts";
 
-const canvas = document.getElementById("view") as HTMLCanvasElement;
-const hud = document.getElementById("hud")!;
-const screen = document.getElementById("screen")!;
-const el = (id: string) => document.getElementById(id)!;
+const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const canvas = el<HTMLCanvasElement>("view"), hud = el("hud"), screen = el("screen"), tape = el<HTMLCanvasElement>("tape"), noticeEl = el("notice");
 
-const renderer = new Renderer(canvas);
-const sfx = new Sfx();
-const music = new Music(sfx);
+// Test and capture switches, never linked from the UI. ?autopilot: the reference solution plays, fast.
+// ?capture: the same pilot at normal speed on a clock the caller advances by hand (see scripts/capture.py).
+const params = new URLSearchParams(window.location.search);
+const CAPTURE = params.has("capture"), AUTOPILOT = params.has("autopilot") || CAPTURE, SPEED = CAPTURE ? 1 : AUTOPILOT ? 10 : 1;
 
-// ---------- settings (persisted; M = mute, V = reduced effects) ----------
-function safeStorage(): Storage | null { try { return window.localStorage; } catch { return null; } }
-const prefersReduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-let settings: Settings = loadSettings(safeStorage(), prefersReduced);
-function applySettings(): void {
-  sfx.muted = settings.muted;
-  renderer.reducedEffects = settings.reducedEffects;
+let renderer: Renderer;
+try { renderer = new Renderer(canvas); } catch (e) {
+  screen.classList.remove("hidden");
+  screen.innerHTML = `${logoSvg()}<p>This browser could not start WebGL. Try a current Chrome, Edge, Firefox or Safari with hardware acceleration on.</p>`;
+  throw e;
 }
-applySettings();
-function flip(key: keyof Settings): void {
-  settings = toggle(settings, key);
+fitUi();
+const audio = new AudioEngine(), rec = new Recorder(), cues = new Cues(el("cues"), renderer);
+renderer.pinned = CAPTURE;
+
+// ---------- settings (persisted; M = sound, V = reduced effects, F = fullscreen) ----------
+function safeStorage(): Storage | null { try { return window.localStorage; } catch { return null; } }
+let settings: Settings = loadSettings(safeStorage(), matchMedia("(prefers-reduced-motion: reduce)").matches);
+function applySettings(): void {
+  audio.muted = settings.muted;
+  renderer.reducedEffects = settings.reducedEffects;
+  document.body.classList.toggle("calm", settings.reducedEffects);
+  document.querySelectorAll<HTMLElement>("[data-set]").forEach((b) => { b.innerHTML = settingLabel(b.dataset.set as keyof Settings); b.setAttribute("aria-pressed", String(settings[b.dataset.set as keyof Settings])); });
+}
+const settingLabel = (k: keyof Settings) => k === "muted" ? `${settings.muted ? ICONS.mute : ICONS.sound}<span>Sound ${settings.muted ? "off" : "on"}</span>${key("M")}` : `${ICONS.fx}<span>${settings.reducedEffects ? "Reduced effects" : "Full effects"}</span>${key("V")}`;
+function flip(k: keyof Settings): void {
+  settings = toggle(settings, k);
   saveSettings(safeStorage(), settings);
   applySettings();
-  notice(key === "muted"
-    ? (settings.muted ? "Sound off · M to toggle" : "Sound on · M to toggle")
-    : (settings.reducedEffects ? "Reduced effects: no bloom/shake, fewer sparks · V" : "Full effects on · V"));
+  notice(k === "muted" ? (settings.muted ? "Sound off" : "Sound on") : settings.reducedEffects ? "Reduced effects: no bloom, shake or flashes" : "Full effects");
 }
-const noticeEl = document.createElement("div");
-noticeEl.setAttribute("role", "status");
-noticeEl.style.cssText = "position:fixed;right:16px;bottom:16px;padding:8px 12px;border-radius:6px;background:rgba(10,14,40,.85);color:#cfe9ff;font:14px system-ui,sans-serif;pointer-events:none;opacity:0;transition:opacity .25s;z-index:20";
-document.body.appendChild(noticeEl);
 let noticeTimer = 0;
 function notice(text: string): void {
   noticeEl.textContent = text;
-  noticeEl.style.opacity = "1";
+  noticeEl.classList.add("on");
   clearTimeout(noticeTimer);
-  noticeTimer = window.setTimeout(() => { noticeEl.style.opacity = "0"; }, 1800);
+  noticeTimer = window.setTimeout(() => noticeEl.classList.remove("on"), 1800);
 }
-let world: World = createWorld(Date.now() % 100000);
-let mode: "title" | "play" | "pick" | "clear" | "over" | "won" | "paused" = "title";
+function fullscreen(): void { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => undefined); }
 
-// ---------- attract mode: the title screen plays the reference solution of room 1 ----------
-let attract = createWorld(1);
-let attractPolicy = scripted(SOLUTIONS[attract.level.id]![0]!);
-function stepAttract(): void {
-  if (attract.status === "playing") { step(attract, attractPolicy(attract)); return; }
-  if (attract.status === "loopEnd") { nextLoop(attract); attractPolicy = scripted(SOLUTIONS[attract.level.id]![attract.loop - 1] ?? SOLUTIONS[attract.level.id]![0]!); return; }
-  attract = createWorld(1);
-  attractPolicy = scripted(SOLUTIONS[attract.level.id]![0]!);
+// ---------- state ----------
+type Mode = "title" | "play" | "rewind" | "pick" | "clearing" | "clear" | "over" | "won" | "paused";
+let mode: Mode = "title";
+const newSeed = () => (CAPTURE ? 7 : Date.now() % 100000);
+let world: World = createWorld(newSeed());
+let time = 0, timer = 0, acc = 0, freeze = 0, meet = 0, closing = false, released = false, coachFor = 0;
+let prevBodies: Pose[] = [], prevEnemies: Pose[] = [];
+let journey: Journey[] = [];
+let band = "";
+let policy: ((w: World) => TickInput) | null = null;
+
+/** Who plays when no person does: the reference plan, or the capture script's more careful pilot. */
+let pilotFor: ((w: World) => (w: World) => TickInput) | null = null;
+const planFor = (w: World) => { const p = SOLUTIONS[w.level.id]!; return scripted(p[Math.min(w.loop - 1, p.length - 1)]!); };
+
+// ---------- attract mode: the finale, mid-battle, three echoes strong ----------
+let attract!: World, attractPlay = planFor(world);
+function resetAttract(): void {
+  attract = createWorld(7, [LEVELS[4]!]);
+  for (let k = 0; k < 3; k++) { attractPlay = planFor(attract); while (attract.status === "playing") step(attract, attractPlay(attract)); if (attract.status === "loopEnd") nextLoop(attract); }
+  attractPlay = planFor(attract);
 }
+resetAttract();
 
 // ---------- input ----------
 const keys = new Set<string>();
-let mouse = { x: window.innerWidth / 2, y: window.innerHeight / 2, down: false };
+const mouse = { x: window.innerWidth * 0.7, y: window.innerHeight / 2, down: false };
+/** Whichever hand moved last decides who aims: the mouse, or the keyboard's auto-aim. */
+let aimBy: "mouse" | "keys" = "mouse";
+const FIRE_KEYS = ["KeyJ", "KeyK", "ControlRight"], PLAY_KEYS = ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
 window.addEventListener("keydown", (e) => {
+  audio.unlock();
+  if (e.repeat) { if (mode !== "play" || PLAY_KEYS.includes(e.code)) e.preventDefault(); return; }
   keys.add(e.code);
-  if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
-  onKey(e.code);
+  if (FIRE_KEYS.includes(e.code)) aimBy = "keys";
+  if (mode === "play" && PLAY_KEYS.includes(e.code)) e.preventDefault();
+  onKey(e);
 });
 window.addEventListener("keyup", (e) => keys.delete(e.code));
-window.addEventListener("blur", () => { keys.clear(); mouse.down = false; if (mode === "play") pause(); });
-canvas.addEventListener("mousemove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; });
-canvas.addEventListener("mousedown", (e) => { if (e.button === 0) mouse.down = true; sfx.unlock(); });
-window.addEventListener("mouseup", (e) => { if (e.button === 0) mouse.down = false; });
+window.addEventListener("blur", () => { keys.clear(); mouse.down = false; if (mode === "play" && !AUTOPILOT) pause(); });
+window.addEventListener("pointerdown", () => audio.unlock());
+window.addEventListener("pointermove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; if (Math.hypot(e.movementX, e.movementY) > 2) aimBy = "mouse"; });
+canvas.addEventListener("pointerdown", (e) => { if (e.button === 0) { mouse.down = true; aimBy = "mouse"; } });
+window.addEventListener("pointerup", (e) => { if (e.button === 0) mouse.down = false; });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
-window.addEventListener("resize", () => renderer.resize());
+window.addEventListener("resize", () => { fitUi(); renderer.resize(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) audio.suspend(); else if (audio.running === false && time > 0) audio.unlock(); });
 
+const held = (...codes: string[]) => codes.some((c) => keys.has(c));
 function readInput(w: World): TickInput {
-  const x = (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0);
-  const y = (keys.has("KeyW") || keys.has("ArrowUp") ? 1 : 0) - (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0);
-  const me = player(w);
-  const target = renderer.screenToSim(mouse.x, mouse.y);
+  const x = (held("KeyD", "ArrowRight") ? 1 : 0) - (held("KeyA", "ArrowLeft") ? 1 : 0), y = (held("KeyW", "ArrowUp") ? 1 : 0) - (held("KeyS", "ArrowDown") ? 1 : 0);
+  const move = encodeMove(x, y), me = player(w), target = renderer.screenToSim(mouse.x, mouse.y), [mx, my] = moveVector(move);
   return {
-    move: encodeMove(x, y),
-    aim: encodeAim(target.x - me.x, target.y - me.y),
-    fire: mouse.down || keys.has("KeyJ"),
-    dash: keys.has("Space") || keys.has("ShiftLeft"),
+    move,
+    aim: aimBy === "mouse" ? encodeAim(target.x - me.x, target.y - me.y) : keyboardAim(w, mx, my),
+    fire: mouse.down || held(...FIRE_KEYS),
+    dash: held("Space", "ShiftLeft", "ShiftRight"),
   };
+}
+function aimPoint(w: World): Pose | null {
+  if (AUTOPILOT || aimBy === "keys") {
+    const me = player(w), t = AUTOPILOT ? null : keyboardTarget(w), [ax, ay] = aimVector(me.aim);
+    return t ?? { x: me.x + ax * 3.4, y: me.y + ay * 3.4 };
+  }
+  return renderer.screenToSim(mouse.x, mouse.y);
 }
 
 // ---------- screens ----------
-function show(html: string): void { screen.innerHTML = html; screen.classList.remove("hidden"); }
-function hide(): void { screen.classList.add("hidden"); screen.innerHTML = ""; }
-function onClick(id: string, fn: () => void): void { document.getElementById(id)?.addEventListener("click", fn); }
+function show(html: string, cls = ""): void {
+  screen.className = `screen ${cls}`;
+  screen.innerHTML = html;
+  screen.querySelectorAll<HTMLElement>("button").forEach((b) => b.addEventListener("pointerenter", () => audio.ui()));
+  screen.querySelectorAll<HTMLElement>("[data-set]").forEach((b) => b.addEventListener("click", () => flip(b.dataset.set as keyof Settings)));
+  screen.querySelector("[data-full]")?.addEventListener("click", fullscreen);
+  applySettings();
+  screen.querySelector<HTMLElement>("[data-focus]")?.focus({ preventScroll: true });
+}
+function hide(): void { screen.className = "screen hidden"; screen.innerHTML = ""; }
+const on = (id: string, fn: () => void) => document.getElementById(id)?.addEventListener("click", () => { audio.ui(true); fn(); });
+const SETTINGS_ROW = `<div class="settings"><button data-set="muted" type="button"></button><button data-set="reducedEffects" type="button"></button><button data-full type="button">${ICONS.full}<span>Fullscreen</span>${key("F")}</button></div>`;
+const CONTROLS = `<dl class="controls"><div><dt>${key("W")}${key("A")}${key("S")}${key("D")}</dt><dd>move</dd></div><div><dt>${ICONS.mouse}</dt><dd>aim, fire</dd></div><div><dt>${key("J")}</dt><dd>fire, auto-aim</dd></div><div><dt>${key("Space", "wide")}</dt><dd>dash</dd></div><div><dt>${key("E")}</dt><dd>close the loop</dd></div><div><dt>${key("Esc", "wide")}</dt><dd>pause</dd></div></dl>`;
 
 function titleScreen(): void {
   mode = "title";
+  document.body.dataset.mode = "title";
   hud.classList.add("hidden");
-  show(`<h1>ECHO LOOP</h1>
-    <p>Every loop, your past selves come back. They repeat exactly what you did, and they are the only help you get.</p>
-    <p class="keys">WASD move · mouse aim · click fire · Space dash · E end loop early · Esc pause · M mute · V reduced effects</p>
-    <button id="start" autofocus>Start run</button>`);
-  onClick("start", startRun);
+  cues.hide();
+  resetAttract();
+  renderer.rig.shot = "title";
+  audio.begin(0);
+  audio.setScene("title");
+  show(`<div class="hero">${logoSvg()}</div>
+    <div class="foot"><p class="tagline">Your only ally is who you were a moment ago.</p><button id="start" class="primary" data-focus type="button">${svgText("Play", { weight: 1.3 })}</button><p class="touch">Echo Loop needs a keyboard. Open it on a computer to play.</p>${CONTROLS}${SETTINGS_ROW}</div>`, "title");
+  on("start", startRun);
 }
 
 function startRun(): void {
-  sfx.unlock();
-  world = createWorld(Date.now() % 100000);
+  audio.unlock();
+  world = createWorld(newSeed());
+  journey = [];
+  enterRoom();
+}
+function enterRoom(): void {
+  renderer.enterRoom(world, true);
+  rec.startRoom();
+  if (!isGuided(world)) banner(world.level.name, world.levelIndex + 1);
   beginLoop();
 }
-
-// Test-only autopilot (?autopilot in the URL): the reference solution drives the player at 4x speed so the
-// headless browser smoke test can play every room to the victory screen. Not linked anywhere in the game UI.
-const AUTOPILOT = new URLSearchParams(window.location.search).has("autopilot");
-let autoPolicy: ((w: World) => TickInput) | null = null;
+/** Room title card: sits over live play and leaves on its own. */
+let bannerTimer = 0;
+function banner(name: string, n: number): void {
+  show(`<div class="banner"><span>${svgText(`${n}`, { weight: 1.4 })}</span>${svgText(name, { weight: 1.1, tracking: 4 })}</div>`, "bare");
+  bannerTimer = 2.6;
+}
 
 function beginLoop(): void {
-  if (AUTOPILOT) {
-    const plan = SOLUTIONS[world.level.id]!;
-    autoPolicy = scripted(plan[Math.min(world.loop - 1, plan.length - 1)]!);
-  }
   mode = "play";
-  hide();
+  document.body.dataset.mode = "play";
+  if (bannerTimer <= 0) hide();
   hud.classList.remove("hidden");
-  if (world.loop === 1) toast(`${world.level.name}`, world.level.hint);
+  policy = AUTOPILOT ? (pilotFor ?? planFor)(world) : null;
+  rec.startLoop();
+  rec.observe(world);
+  prevBodies = []; prevEnemies = [];
+  acc = 0; closing = false; released = false; band = ""; coachFor = 7;
+  audio.begin(world.levelIndex + 1, world.loopTicks / TPS);
+  audio.setScene("play");
+  audio.loopStart(world.bodies.length);
+  renderer.splitAt(world);
+  // The first time you meet yourself, the room holds its breath.
+  meet = isGuided(world) && world.loop === 2 ? 3.4 : 0;
+  renderer.rig.lookAt(world.level.spawn.x, world.level.spawn.y);
+  renderer.rig.shot = meet > 0 ? "intro" : "play";
 }
 
-let toastTimer = 0;
-let toastOn = false;
-function toast(title: string, text: string): void {
-  show(`<h2>${title}</h2><p>${text}</p>`);
-  screen.style.background = "transparent";
-  screen.style.pointerEvents = "none";
-  toastTimer = 3.2;
-  toastOn = true;
+function closeLoop(): void {
+  mode = "rewind";
+  timer = 0;
+  if (bannerTimer > 0) { bannerTimer = 0; hide(); }
+  cues.hide();
+  audio.setScene("rewind");
+  audio.rewind(rewindTime());
 }
-function clearToast(): void {
-  if (toastOn) hide();
-  toastOn = false;
-  toastTimer = 0;
-  screen.style.background = "";
-  screen.style.pointerEvents = "";
+const rewindTime = () => (settings.reducedEffects ? 0.45 : isGuided(world) ? 1.6 : 1.25);
+function afterRewind(): void {
+  if (world.status === "runOver") { if (isGuided(world)) restartRoom(); else overScreen(); return; }
+  // The tutorial room goes straight into the next take: the point has to land before any menu does.
+  if (isGuided(world)) choose(undefined, true); else pickScreen();
 }
 
 function pickScreen(): void {
   mode = "pick";
-  clearToast();
-  sfx.rewind();
-  const reason = world.events.find((e) => e.t === "loopEnd");
-  const why = reason && reason.t === "loopEnd" && reason.reason === "death" ? "You fell." : "Time ran out.";
-  const cards = world.offer.map((id, i) => { const m = mutationById(id)!; return `<div class="card" tabindex="0" data-id="${id}"><small>${i + 1}</small><b>${m.name}</b>${m.text}</div>`; }).join("");
-  show(`<h2>Loop ${world.loop} of ${world.level.maxLoops} closed</h2><p>${why} Your echo is recorded and will replay next loop. Pick one mutation:</p><div class="cards">${cards}</div><p class="keys">1 / 2 / 3 or click · N to skip</p>`);
+  audio.setScene("pick");
+  const cards = world.offer.map((id, i) => { const m = mutationById(id)!; return `<button class="card" type="button" data-id="${id}" ${i === 0 ? "data-focus" : ""}>${key(String(i + 1))}${MUTATION_ICONS[id] ?? ""}<b>${m.name}</b><span>${m.text}</span></button>`; }).join("");
+  const left = world.level.maxLoops - world.loop;
+  show(`<h2>${svgText(player(world).alive ? "Loop recorded" : "You fell. It still counts", { weight: 1.2 })}</h2><p>Bend one rule for the rest of the run. ${left === 1 ? "One loop left" : `${left} loops left`} in this room.</p><div class="cards">${cards}</div><button id="skip" class="quiet" type="button">Change nothing ${key("N")}</button>`, "pick");
   screen.querySelectorAll<HTMLElement>(".card").forEach((c) => c.addEventListener("click", () => choose(c.dataset.id)));
+  on("skip", () => choose());
 }
-
-function choose(id?: string): void {
-  if (mode !== "pick") return;
+function choose(id?: string, auto = false): void {
+  if (mode !== "pick" && !auto) return;
+  if (!auto) audio.ui(true);
+  rec.closeLoop();
   nextLoop(world, id);
   beginLoop();
+}
+function restartRoom(): void {
+  retryRoom(world);
+  rec.startRoom();
+  renderer.enterRoom(world, true);
+  beginLoop();
+}
+
+/** Keep this room's paths for the picture at the end. */
+function remember(): void { const L = world.level; journey.push({ w: L.w, h: L.h, core: L.core, plates: L.plates, loops: [...rec.loops, rec.current] }); }
+
+function startClearing(): void {
+  mode = "clearing";
+  timer = 0;
+  if (bannerTimer > 0) { bannerTimer = 0; hide(); }
+  cues.hide();
+  const L = world.level;
+  remember();
+  for (const e of world.enemies) if (e.alive && e.spawned) renderer.fx.burst(e.x, e.y, C.hostile, 20, 10, { up: 6 });
+  world = { ...world, enemies: world.enemies.map((e) => ({ ...e, alive: false })), bullets: [] };
+  renderer.rig.lookAt((L.core.x + player(world).x) / 2, (L.core.y + player(world).y) / 2);
+  renderer.rig.shot = "focus";
 }
 
 function clearScreen(): void {
   mode = "clear";
-  clearToast();
-  const used = world.stats.loopsUsed[world.stats.loopsUsed.length - 1];
-  show(`<h2>${world.level.name} cleared</h2><p>Solved with ${used} loop${used === 1 ? "" : "s"} (${used! - 1} echo${used === 2 ? "" : "es"}). Score so far ${score(world)}.</p><button id="next" autofocus>Next room</button>`);
-  onClick("next", () => { nextRoom(world); beginLoop(); });
+  audio.setScene("clear");
+  const used = world.stats.loopsUsed.at(-1)!, best = SOLUTIONS[world.level.id]!.length, perfect = used <= best;
+  const discs = Array.from({ length: used }, (_, i) => `<i style="--d:${i}" class="${i === used - 1 ? "now" : ""}"></i>`).join("");
+  show(`<h2>${svgText(perfect ? "Perfect loop" : "Room clear", { weight: 1.2 })}</h2><div class="discs">${discs}</div>
+    <p>${used === 1 ? "You did it alone." : `You and ${used - 1 === 1 ? "one earlier you" : `${used - 1} earlier yous`}.`} ${perfect ? "" : `It can be done in ${best}. `}Score ${score(world)}</p>
+    <button id="next" class="primary" data-focus type="button">${svgText("Next room", { weight: 1.3 })}</button>`, "clear");
+  on("next", goNext);
 }
+function goNext(): void { if (mode !== "clear") return; nextRoom(world); enterRoom(); }
 
 function overScreen(): void {
   mode = "over";
-  clearToast();
-  show(`<h2>Out of loops</h2><p>${world.level.name} needs a better plan. Your mutations stay; the room resets.</p><button id="retry" autofocus>Retry room (R)</button><button id="menu">Main menu</button>`);
-  onClick("retry", () => { retryRoom(world); beginLoop(); });
-  onClick("menu", titleScreen);
+  audio.setScene("over");
+  show(`<h2>${svgText("Out of loops", { weight: 1.2 })}</h2><p>${world.level.hint}</p><div class="row"><button id="retry" class="primary" data-focus type="button">${svgText("Try again", { weight: 1.3 })}</button><button id="menu" class="quiet" type="button">Title screen</button></div>`, "over");
+  on("retry", restartRoom);
+  on("menu", titleScreen);
 }
 
 function wonScreen(): void {
   mode = "won";
-  clearToast();
-  const minutes = (world.stats.totalTicks / TPS / 60).toFixed(1);
-  show(`<h1>LOOP CLOSED</h1><p>All ${world.levels.length} rooms cleared in ${minutes} min. Score <b>${score(world)}</b>, ${world.stats.kills} kills, ${world.stats.echoesLost} echoes lost.</p><button id="again" autofocus>Play again</button>`);
-  onClick("again", startRun);
+  timer = 0;
+  document.body.dataset.mode = "won";
+  hud.classList.add("hidden");
+  audio.begin(0);
+  audio.setScene("won");
+  const selves = world.stats.loopsUsed.reduce((a, b) => a + b, 0), minutes = Math.max(1, Math.round(world.stats.totalTicks / TPS / 60));
+  show(`<h1>${svgText("Loop closed", { weight: 0.95, tracking: 4 })}</h1><p class="tagline">${selves} of you walked these rooms. This is everywhere you went.</p>
+    <canvas id="journey" width="1500" height="250" role="img" aria-label="Every path you walked in this run"></canvas>
+    <p class="stats"><span><b>${score(world)}</b> score</span><span><b>${selves}</b> loops</span><span><b>${world.stats.kills}</b> kills</span><span><b>${world.stats.echoesLost}</b> echoes lost</span><span><b>${minutes}</b> min</span></p>
+    <div class="row"><button id="again" class="primary" data-focus type="button">${svgText("Again", { weight: 1.3 })}</button><button id="save" class="quiet" type="button">Save the picture</button></div>`, "won");
+  on("again", startRun);
+  on("save", savePicture);
+}
+function savePicture(): void {
+  const src = el<HTMLCanvasElement>("journey"), out = document.createElement("canvas"), g = out.getContext("2d")!;
+  out.width = src.width; out.height = src.height + 60;
+  g.fillStyle = "#04050c"; g.fillRect(0, 0, out.width, out.height); g.drawImage(src, 0, 30);
+  const a = document.createElement("a");
+  a.download = "echo-loop.png"; a.href = out.toDataURL("image/png"); a.click();
 }
 
 function pause(): void {
   mode = "paused";
-  show(`<h2>Paused</h2><button id="resume" autofocus>Resume (Esc)</button><button id="menu">Main menu</button>`);
-  onClick("resume", resume);
-  onClick("menu", titleScreen);
+  cues.hide();
+  audio.setScene("paused");
+  show(`<h2>${svgText("Paused", { weight: 1.2 })}</h2><p>${world.level.hint}</p><div class="row"><button id="resume" class="primary" data-focus type="button">${svgText("Resume", { weight: 1.3 })}</button><button id="retry" class="quiet" type="button">Restart room ${key("R")}</button><button id="menu" class="quiet" type="button">Title screen</button></div>${CONTROLS}${SETTINGS_ROW}`, "paused");
+  bannerTimer = 0;
+  on("resume", resume); on("retry", restartRoom); on("menu", titleScreen);
 }
-function resume(): void { mode = "play"; hide(); }
+function resume(): void { mode = "play"; keys.clear(); audio.setScene("play"); hide(); }
 
-function onKey(code: string): void {
-  if (code === "KeyM") { flip("muted"); return; }
-  if (code === "KeyV") { flip("reducedEffects"); return; }
-  if (mode === "title" && (code === "Enter" || code === "Space")) startRun();
+function moveFocus(by: number): void {
+  const all = [...screen.querySelectorAll<HTMLElement>("button")], i = all.indexOf(document.activeElement as HTMLElement);
+  all[(i + by + all.length) % all.length]?.focus();
+  audio.ui();
+}
+function onKey(e: KeyboardEvent): void {
+  const code = e.code, onButton = document.activeElement instanceof HTMLButtonElement;
+  if (code === "KeyM") return flip("muted");
+  if (code === "KeyV") return flip("reducedEffects");
+  if (code === "KeyF") return fullscreen();
+  if (mode === "play") {
+    if (code === "Escape" || code === "KeyP") pause();
+    else if (code === "KeyE" && world.tick > 20) closing = true;
+    else if (code === "KeyR") restartRoom();
+    return;
+  }
+  if (code === "ArrowRight" || code === "ArrowDown") { e.preventDefault(); return moveFocus(1); }
+  if (code === "ArrowLeft" || code === "ArrowUp") { e.preventDefault(); return moveFocus(-1); }
+  const go = !onButton && (code === "Enter" || code === "Space");
+  if (mode === "title" && go) startRun();
+  else if (mode === "rewind") timer = 99;
   else if (mode === "pick") {
     const n = ["Digit1", "Digit2", "Digit3"].indexOf(code);
     if (n >= 0 && world.offer[n]) choose(world.offer[n]);
-    if (code === "KeyN") choose(undefined);
-  } else if (mode === "play" && code === "Escape") pause();
-  else if (mode === "paused" && code === "Escape") resume();
-  else if (mode === "over" && code === "KeyR") { retryRoom(world); beginLoop(); }
-  else if (mode === "clear" && code === "Enter") { nextRoom(world); beginLoop(); }
-  else if (mode === "play" && code === "KeyE") endLoopEarly = true;
+    else if (code === "KeyN") choose();
+  } else if (mode === "paused" && (code === "Escape" || code === "KeyP")) resume();
+  else if ((mode === "over" || mode === "paused") && code === "KeyR") restartRoom();
+  else if (mode === "clear" && go) goNext();
+  else if (mode === "won" && go) startRun();
 }
-let endLoopEarly = false;
 
 // ---------- HUD ----------
+let hudKey = "";
 function drawHud(w: World): void {
-  el("room").textContent = `${w.levelIndex + 1}/${w.levels.length} · ${w.level.name}`;
-  el("loop").textContent = `Loop ${w.loop}/${w.level.maxLoops} · echoes ${w.recordings.length}`;
-  el("core").textContent = w.core.vulnerable ? `CORE EXPOSED ${Math.max(0, w.core.hp)}/${w.core.maxHp}` : `core shielded ${Math.max(0, w.core.hp)}/${w.core.maxHp}`;
-  (el("time") as HTMLElement).style.transform = `scaleX(${Math.max(0, 1 - w.tick / w.loopTicks)})`;
-  el("plates").innerHTML = w.level.plates.map((p, i) => `<span class="${p.shield === false ? "door" : ""} ${w.plates[i] ? "on" : ""}"></span>`).join("");
-  el("coach").textContent = coachLine(w);
-  music.seed = w.levelIndex + 1;
-  music.intensity = intensityFor(w.recordings.length, w.level.maxLoops, w.tick / w.loopTicks);
-  el("hp").textContent = "♥".repeat(Math.max(0, player(w).hp));
+  const k = `${w.level.id}|${w.core.vulnerable}|${w.core.hp}`;
+  if (k !== hudKey) {
+    hudKey = k;
+    el("room").innerHTML = `${svgText(`${w.levelIndex + 1}/${w.levels.length}`, { weight: 1.3 })}${svgText(w.level.name, { weight: 1.2 })}`;
+    el("core").innerHTML = `${svgText(w.core.vulnerable ? "Core open" : "Core sealed", { weight: 1.2 })}<i style="--f:${Math.max(0, w.core.hp / w.core.maxHp)}"></i>`;
+    el("core").classList.toggle("open", w.core.vulnerable);
+  }
+  drawTape(tape, w, rec, mode === "play");
+  const text = isGuided(w) ? "" : coachFor > 0 ? (w.loop === 1 ? w.level.hint : coachLine(w)) : "";
+  if (el("coach").textContent !== text) el("coach").textContent = text;
 }
 
-// ---------- main loop: fixed 60 Hz simulation, render every frame ----------
-let acc = 0;
+// ---------- one frame ----------
+const TICK = 1 / TPS;
+const poses = (list: ReadonlyArray<Pose>) => list.map((o) => ({ x: o.x, y: o.y }));
+
+function tickOnce(): void {
+  if (closing) { closing = false; world.loopTicks = world.tick + 1; }
+  prevBodies = poses(world.bodies); prevEnemies = poses(world.enemies);
+  step(world, policy ? policy(world) : readInput(world));
+  rec.observe(world);
+  renderer.onEvents(world.events, world);
+  audio.play(world.events, world);
+  const me = player(world);
+  if (me.dashTicks === DASH_TICKS - 1) audio.dash();
+  for (const e of world.events) if (e.t === "hit" && e.target === "body" && Math.hypot(e.x - me.x, e.y - me.y) < 0.01) freeze = 0.07; else if (e.t === "kill") freeze = Math.max(freeze, 0.025);
+  const left = world.loopTicks - world.tick;
+  if (left > 0 && left <= 180 && left % 60 === 0) audio.tock(left === 60);
+  if (shouldAutoClose(world, rec.current)) closing = true;
+}
+
+function play(dt: number): void {
+  if (freeze > 0 && !settings.reducedEffects && SPEED === 1) { freeze -= dt; return; }
+  if (meet > 0) { meet -= dt; if (meet <= 1.9) renderer.rig.shot = "play"; }
+  coachFor -= dt;
+  acc += dt * SPEED * (meet > 1.9 && SPEED === 1 ? 0.28 : 1);
+  while (acc >= TICK && world.status === "playing") { tickOnce(); acc -= TICK; if (freeze > 0 && SPEED === 1) { acc = 0; break; } }
+  if (world.status === "loopEnd" || world.status === "runOver") closeLoop();
+  else if (world.status === "roomClear" || world.status === "victory") startClearing();
+}
+
+/** Everything that happens in `dt` seconds. The live game calls it from rAF, the capture script by hand. */
+function advance(dt: number): void {
+  time += dt;
+  let view = world, tear = 0, reel = -1;
+  if (bannerTimer > 0 && (bannerTimer -= dt) <= 0 && mode === "play") hide();
+  switch (mode) {
+    case "title":
+      for (acc += dt; acc >= TICK; acc -= TICK) {
+        prevBodies = poses(attract.bodies); prevEnemies = poses(attract.enemies);
+        step(attract, attractPlay(attract));
+        renderer.onEvents(attract.events, attract);
+        if (attract.status !== "playing") { resetAttract(); prevBodies = []; prevEnemies = []; }
+      }
+      view = attract;
+      break;
+    case "play": play(dt); break;
+    case "rewind": {
+      timer += dt * (SPEED > 1 ? 4 : 1);
+      const f = Math.min(1, timer / rewindTime()), hold = 0.14, k = Math.max(0, (f - hold) / (1 - hold)), e = k < 0.5 ? 2 * k * k : 1 - (2 - 2 * k) ** 2 / 2;
+      view = rec.at(world, 1 - e);
+      reel = 1 - e;
+      tear = settings.reducedEffects ? 0 : Math.sin(Math.PI * Math.min(1, f * 1.05)) ** 0.6;
+      if (f >= 1) { afterRewind(); if ((mode as Mode) === "play") { view = world; reel = -1; tear = 0; } }
+      break;
+    }
+    case "pick": case "over": view = rec.at(world, 0); break;
+    case "clearing": {
+      timer += dt * (SPEED > 1 ? 4 : 1);
+      const final = world.status === "victory";
+      if (final && !released && timer > 1.3) { released = true; renderer.release(world); world = { ...world, bodies: [player(world)] }; prevBodies = []; }
+      if (timer > (final ? 3.6 : 1.9)) { if (final) wonScreen(); else clearScreen(); }
+      view = world;
+      break;
+    }
+    case "won": timer += dt; drawJourney(el<HTMLCanvasElement>("journey"), journey, Math.min(1, timer / 5)); break;
+  }
+
+  const playing = mode === "play";
+  if (playing) {
+    audio.echoes = world.recordings.length;
+    audio.intensity = Math.min(1, intensityFor(world.recordings.length, world.level.maxLoops, world.tick / world.loopTicks) + (world.core.vulnerable ? 0.25 : 0));
+    const alive = world.bodies.filter((b) => b.echo >= 0).map((b) => b.alive), sig = alive.join();
+    if (sig !== band) { band = sig; audio.setBand(alive); }
+  }
+  audio.update();
+  if (playing) cues.update(world, guideFor(world, rec.current), meet > 0, time);
+  const live = playing || mode === "title";
+  const state: FrameState = {
+    prevBodies: live ? prevBodies : [], prevEnemies: live ? prevEnemies : [], alpha: live ? Math.min(1, acc / TICK) : 1,
+    records: mode === "title" ? [] : rec.loops, live: rec.current, reel,
+    clock: Math.max(0, 1 - view.tick / view.loopTicks), tear, aim: playing ? aimPoint(world) : null,
+  };
+  if (mode !== "title" && mode !== "won") drawHud(view);
+  renderer.draw(view, state, dt);
+}
+
 let last = performance.now();
 function frame(now: number): void {
-  const dt = Math.min(0.1, (now - last) / 1000);
+  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
   last = now;
-  if (toastOn && (toastTimer -= dt) <= 0) clearToast();
-  acc += AUTOPILOT && mode === "play" ? dt * 4 : dt;
-  music.update();
-  const tickDt = 1 / TPS;
-  if (mode === "title") {
-    while (acc >= tickDt) { stepAttract(); acc -= tickDt; }
-    renderer.onEvents(attract.events);
-    renderer.draw(attract, dt);
-  } else {
-    if (mode === "play") {
-      while (acc >= tickDt && world.status === "playing") {
-        if (endLoopEarly) { endLoopEarly = false; world.loopTicks = world.tick + 1; }
-        step(world, autoPolicy ? autoPolicy(world) : readInput(world));
-        renderer.onEvents(world.events);
-        sfx.play(world.events);
-        acc -= tickDt;
-      }
-      if (world.status === "loopEnd") pickScreen();
-      else if (world.status === "roomClear") clearScreen();
-      else if (world.status === "runOver") overScreen();
-      else if (world.status === "victory") wonScreen();
-    }
-    acc = Math.min(acc, tickDt);
-    drawHud(world);
-    renderer.draw(world, dt);
-  }
+  // One bad frame must not freeze the game: report it and keep the loop alive.
+  try { advance(dt); } catch (err) { console.error(err); }
   requestAnimationFrame(frame);
 }
 
 titleScreen();
-requestAnimationFrame(frame);
-// Debug hook for automated smoke tests (no gameplay effect).
-(window as unknown as { __echo: () => unknown }).__echo = () => ({ mode, level: world.level.id, loop: world.loop, status: world.status });
-void IDLE;
+if (!CAPTURE) requestAnimationFrame(frame);
+(window as unknown as { __echo: unknown }).__echo = () => ({ mode, level: world.level.id, loop: world.loop, status: world.status, tick: world.tick, audio: audio.running, aimBy });
+
+if (CAPTURE) void import("./capture.ts").then(({ installCapture, carefulPilot, carefulPick }) => { pilotFor = carefulPilot; installCapture({
+  audio, renderer, advance, shot: (s) => { renderer.rig.shot = s; renderer.rig.snap(); }, now: () => time, choose: () => choose(carefulPick(world), true),
+  /** Jump to loop `loop` of a room. The reference pilot really plays everything before it, so echoes, score and paths are real. */
+  warp(room, loop) {
+    world = createWorld(7);
+    journey = [];
+    rec.startRoom();
+    while (world.levelIndex < room || world.loop < loop) {
+      const pilot = carefulPilot(world);
+      rec.startLoop();
+      while (world.status === "playing") { step(world, pilot(world)); rec.observe(world); }
+      if (world.status === "loopEnd") { rec.closeLoop(); nextLoop(world, carefulPick(world)); }
+      else if (world.status === "roomClear" && world.levelIndex < room) { remember(); nextRoom(world); rec.startRoom(); }
+      else throw new Error(`the pilot never reaches room ${room}, loop ${loop}`);
+    }
+    renderer.enterRoom(world, false);
+    beginLoop();
+  },
+}); });
