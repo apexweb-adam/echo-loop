@@ -11,7 +11,7 @@ const run = (name, cmd, args) => new Promise((done) => {
 });
 const all = async (...steps) => (await Promise.all(steps.map((s) => run(...s)))).every(Boolean);
 
-const code = await all(["typecheck", "npx", ["tsc", "--noEmit"]], ["unit tests", "npx", ["vitest", "run"]], ["build", "npx", ["vite", "build"]]);
+const code = await all(["typecheck", "npx", ["tsc", "--noEmit"]], ["unit tests", "npx", ["vitest", "run"]], ["build", "npx", ["vite", "build"]], ["one-file build", "node", ["scripts/offline-file.mjs"]]);
 const built = await all(["bundle size", "node", ["scripts/check-bundle.mjs"]], ["browser smoke", "python3", ["scripts/browser-smoke.py"]]);
 console.log(code && built ? "\nVERIFY PASS" : "\nVERIFY FAIL");
 process.exit(code && built ? 0 : 1);

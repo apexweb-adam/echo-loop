@@ -1,12 +1,13 @@
 """Headless browser smoke test for the production build.
 
-Usage: npm run build && python3 scripts/browser-smoke.py [play|run|all]
+Usage: npm run build && npm run offline && python3 scripts/browser-smoke.py [play|run|offline|all]
 
-Serves dist/ on a local port and opens it in headless Chromium (SwiftShader WebGL). The two parts share nothing,
+Serves dist/ on a local port and opens it in headless Chromium (SwiftShader WebGL). The parts share nothing,
 so `all` runs them side by side:
   play  a person's first minute in real time with real key and mouse events: title, tutorial loop, the automatic
         rewind, loop 2, core broken, room 2, early loop end, mutation pick by keyboard, pause, settings, reduced effects
   run   the ?autopilot reference solution through all 5 rooms to the ending
+  offline  release/echo-loop-offline.html opened straight from disk, up to a running loop with sound
 Fails on any console error, page error, failed request or request that leaves the local server.
 Screenshots go to .smoke/ (git-ignored).
 """
@@ -125,19 +126,30 @@ def run(b, base: str, problems: list[str]) -> None:
     if s.get("mode") != "won" or len(seen) != 5: problems.append("autopilot did not reach the ending through all 5 rooms")
 
 
+def offline(b, base: str, problems: list[str]) -> None:
+    file = ROOT / "release" / "echo-loop-offline.html"
+    page = b.new_page(viewport={"width": 640, "height": 360})
+    page.set_default_timeout(90000)
+    watch(page, file.as_uri(), problems)
+    page.goto(file.as_uri())
+    page.wait_for_selector("#start")
+    page.keyboard.press("Enter")
+    if until(page, "play from a single file", "s.mode === 'play' && s.tick > 30 && s.audio", problems): print("[offline] one-file build plays from file://")
+
+
 def main(part: str) -> int:
     if not (DIST / "index.html").exists():
         print("dist/ missing: run npm run build first"); return 2
     SHOTS.mkdir(exist_ok=True)
     if part == "all":
-        codes = [p.wait() for p in [subprocess.Popen([sys.executable, __file__, x]) for x in ("play", "run")]]
+        codes = [p.wait() for p in [subprocess.Popen([sys.executable, __file__, x]) for x in ("play", "run", "offline")]]
         print("SMOKE", "FAIL" if any(codes) else "PASS")
         return int(any(codes))
     from playwright.sync_api import sync_playwright
     problems: list[str] = []
     with sync_playwright() as p:
         b = p.chromium.launch(args=ARGS)
-        try: {"play": play, "run": run}[part](b, serve(), problems)
+        try: {"play": play, "run": run, "offline": offline}[part](b, serve(), problems)
         except Exception as e: problems.append(f"{type(e).__name__}: {str(e)[:400]}")
         b.close()
     for x in dict.fromkeys(problems): print(f"[{part}] PROBLEM {x}")
