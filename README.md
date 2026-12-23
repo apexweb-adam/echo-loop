@@ -1,57 +1,64 @@
 # Echo Loop
 
-A time-loop action puzzle for the browser. Every loop lasts a few seconds. When it ends, your past self comes back
-as an **echo** that repeats exactly what you did, and the only way through a room is to plan with your own past:
-one echo holds the door plate, another drops the core's shield, you go in and break the core.
+**Your only ally is who you were a moment ago.**
 
-- 5 rooms: First Echo, Held Door, Crossfire, Relay, The Warden (boss core that fires radial bursts)
-- 8 mutations picked between loops (seeded offers): thicker echoes, faster fire, piercing shots, longer loops,
-  echoes that explode when they fall, faster dash, echo damage boost, wider plates
-- Enemies target the nearest body, echoes included, so changing the present can get your past killed
-- Deterministic 60 Hz simulation (`src/core`), no DOM, fully unit tested; Three.js renderer + WebAudio blips (`src/game`)
+![Echo Loop](docs/chroma/thumbnail.png)
 
-Controls: WASD / arrows move, mouse aim, click (or J) fire, Space dash, E end the loop early, Esc pause,
-1/2/3 pick a mutation, N skip, M mute, V reduced effects (no bloom/shake, fewer sparks; both saved
-in localStorage, and reduced effects defaults on with `prefers-reduced-motion`).
+A time-loop puzzle for the browser. A loop lasts a few seconds. When it ends, time rewinds and that run comes back
+as an **echo** that repeats exactly what you did. One echo stands on the plate that opens the door, another drops the
+shield, and you walk through and break the core. Every room is a plan you make with yourself.
 
-## Run
+- **5 rooms**, from a wordless first lesson to The Warden, a core that shoots back.
+- **8 mutations** to pick between loops: sturdier echoes, piercing shots, longer loops, echoes that explode, and more.
+- **Changing the present changes the past's fate.** Enemies hunt whoever is closest, echoes included.
+- **Your past selves are the band.** The first echo brings the bass, the second the arpeggio, the third the drums,
+  the fourth the melody. When an echo falls, its instrument stops.
+- **The ending is a picture of you:** every path you walked in the run, drawn room by room. You can save it.
+
+## Controls
+
+| | Mouse and keyboard | Keyboard only |
+| --- | --- | --- |
+| Move | WASD | WASD or arrows |
+| Aim | mouse | automatic |
+| Fire | left button | J, K or right Ctrl |
+| Dash | Space or Shift | Space or Shift |
+| Close the loop early | E | E |
+| Restart room / pause | R / Esc | R / Esc |
+| Menus | click | arrows and Enter, 1 2 3 for cards, N for none |
+
+M turns sound off, V reduces effects (no bloom, shake, flashes or screen tear), F toggles fullscreen. Sound and effects
+settings are remembered, and reduced effects starts on if your system asks for reduced motion.
+
+You are amber and solid. Echoes are blue, see-through and numbered. Enemies are magenta and spiky. The three stay
+distinct under simulated protanopia, deuteranopia and tritanopia (`test/presentation.test.ts`).
+
+## Run it
+
+Needs Node 20 or newer. The browser smoke test also needs Python with Playwright and Pillow.
 
 ```bash
-npm install
+npm ci
 npm run dev        # local dev server
-npm test           # vitest: input encoding, loop mechanics, enemies, every room solvable
-npm run typecheck
-npm run build      # static build in dist/ (index.html at the root, relative paths)
-npm run sim        # headless play-through of all rooms with the reference solutions
-npm run smoke      # headless Chromium on dist/: title -> play -> end loop -> mutation -> loop 2,
-                   # then a full ?autopilot run through all 5 rooms to the victory screen (needs Python Playwright)
-npm run verify     # typecheck + tests + build + bundle-size check (< 500 kB per chunk) + smoke
+npm run build      # static site in dist/, relative paths, works from any folder on any static host
+npm run offline    # the whole game as one file, release/echo-loop-offline.html, playable with a double click
+npm run verify     # typecheck, tests, build, bundle size and browser smoke test
+npm run capture    # re-render the stills and the video in docs/chroma/ (also needs ffmpeg)
 ```
-
-## Build size and loading
-
-- `three` is split into two cached chunks (`three-core` ~198 kB, `three-webgl` ~352 kB) and the bloom
-  post-processing (~19 kB) is lazy-loaded after the first frame; game code is ~37 kB. Total ~608 kB minified,
-  ~158 kB gzip; no chunk is over 500 kB (`scripts/check-bundle.mjs`).
-- Until bloom has loaded (or if it fails, or frames are too slow, or reduced effects is on) the game renders
-  without post-processing, so it never blocks on it.
-- No network calls besides its own static files, no login, no ads, no tracking; settings live in localStorage.
 
 ## How it works
 
-- `src/core/sim.ts`: fixed-tick world. Each tick the live input is packed into 12 bits and appended to the current
-  recording. At loop end the recording becomes an echo; next loop every echo is fed its recording tick by tick.
-  Echoes, enemies and bullets update in a fixed order, so a replay is exact unless the world around it changes.
-- `src/core/levels.ts`: rooms as data (walls, doors tied to plates, shield plates, enemy spawns with timings, core).
-- `src/core/solutions.ts`: a reference plan per loop for each room. Tests use it to prove each room is winnable
-  inside its loop budget, with and without mutations; the title screen uses it as an attract mode.
+- `src/core/` is a deterministic 60 Hz simulation with no DOM. Each tick the live input is packed into 12 bits and
+  appended to the recording. At the end of a loop the recording becomes an echo that is fed the same inputs tick by
+  tick, so a replay is exact unless the world around it changes.
+- `src/core/solutions.ts` holds a reference plan for every room. Tests use it to prove each room can be won.
+- `src/game/` draws and plays it. Three.js is the only runtime dependency. Every model, shader, letter, icon, note and
+  sound effect is made by code in this repository: there are no image, font, audio or model files to load.
+- The tempo of each room is bent so that one time loop is a whole number of bars. The rewind always lands on a downbeat.
+- The game makes no network calls apart from loading its own files. No login, ads, analytics or cookies.
+- `?autopilot` (reference plan at 10x speed) and `?capture` (clock advanced by script) exist for tests and for making
+  the video. The game does not link to them.
 
-## Status (2026-12-16)
+## License
 
-Complete run: 5 rooms, 8 mutations, title / pick / clear / run-over / victory screens, echo ghost ribbons,
-bloom, procedural adaptive music, coach hints, mute and reduced-effects options. Verified in headless Chromium
-(SwiftShader): no console errors, ~40 fps even on CPU rendering, and the autopilot reaches the victory screen
-through all rooms. `?autopilot` is a test-only URL flag (reference solution plays at 4x); it is not linked in the UI.
-See `docs/SUBMISSION.md` for the jam checklist.
-
-License: MIT.
+MIT. Three.js is MIT as well.
