@@ -62,6 +62,8 @@ export class AudioEngine {
     if (this.live?.state === "suspended") void this.live.resume().catch(() => undefined);
   }
   suspend(): void { if (this.live?.state === "running") void this.live.suspend().catch(() => undefined); }
+  /** Master level right now, 0 when silent. */
+  get volume(): number { return this.rig?.master.gain.value ?? 0; }
   get running(): boolean { return this.live?.state === "running"; }
 
   attach(ctx: BaseAudioContext, clock: () => number): void {
@@ -72,7 +74,8 @@ export class AudioEngine {
     limiter.connect(ctx.destination);
     const master = gain(0, limiter);
     master.gain.setValueAtTime(0, t);
-    master.gain.linearRampToValueAtTime(this.mutedFlag ? 0 : 0.8, t + 0.35);
+    // A target, not a ramp: a mute during the fade-in replaces it, while a ramp would still run to its end.
+    master.gain.setTargetAtTime(this.mutedFlag ? 0 : 0.8, t, 0.1);
 
     // One seeded noise buffer feeds hats, snares, wind and the reverb tail.
     const rnd = mulberry32(1337), noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), nd = noise.getChannelData(0);

@@ -7,7 +7,7 @@ so `all` runs them side by side:
   play  a person's first minute in real time with real key and mouse events: title, tutorial loop, the automatic
         rewind, loop 2, core broken, room 2, early loop end, mutation pick by keyboard, pause, settings, reduced effects
   run   the ?autopilot reference solution through all 5 rooms to the ending
-  offline  release/echo-loop-offline.html opened straight from disk, up to a running loop with sound
+  offline  release/echo-loop-offline.html opened straight from disk: mute as the first key, sound back on, up to a running loop
 Fails on any console error, page error, failed request or request that leaves the local server.
 Screenshots go to .smoke/ (git-ignored).
 """
@@ -133,6 +133,15 @@ def offline(b, base: str, problems: list[str]) -> None:
     watch(page, file.as_uri(), problems)
     page.goto(file.as_uri())
     page.wait_for_selector("#start")
+    # Mute as the very first key, which also starts the sound: the fade-in must not win over it.
+    page.keyboard.press("KeyM")
+    until(page, "sound running", "s.audio && s.muted", problems, 20)
+    page.wait_for_timeout(900)
+    if state(page)["volume"] > 0.01: problems.append(f"muted on the first key but still audible: {state(page)}")
+    page.keyboard.press("Control+KeyM")
+    if not state(page)["muted"]: problems.append("a browser shortcut reached the game")
+    page.keyboard.press("KeyM")
+    until(page, "sound back on", "!s.muted && s.volume > 0.7", problems, 20)
     page.keyboard.press("Enter")
     if until(page, "play from a single file", "s.mode === 'play' && s.tick > 30 && s.audio", problems): print("[offline] one-file build plays from file://")
 
