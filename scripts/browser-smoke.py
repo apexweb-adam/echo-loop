@@ -11,7 +11,7 @@ so `all` runs them side by side:
 Fails on any console error, page error, failed request or request that leaves the local server.
 Screenshots go to .smoke/ (git-ignored).
 """
-import functools, http.server, io, subprocess, sys, threading, time
+import functools, http.server, io, os, signal, subprocess, sys, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -109,11 +109,12 @@ def run(b, base: str, problems: list[str]) -> None:
     page = b.new_page(viewport={"width": 960, "height": 540})
     page.set_default_timeout(90000)
     watch(page, base, problems)
-    t0, seen, s, moved, last = time.time(), [], {}, time.time(), None
+    t0, seen, s, last = time.time(), [], {}, None
     page.goto(base + "index.html?autopilot", wait_until="load")
     page.wait_for_selector("#start", timeout=90000)
     page.keyboard.press("Enter")
     # A busy machine may be slow, so only a game that stands still counts as stuck.
+    moved = time.time()
     while time.time() - moved < 90 and time.time() - t0 < 1200:
         s = state(page)
         now = (s["level"], s["loop"], s["mode"], s["tick"])
@@ -155,7 +156,14 @@ def main(part: str) -> int:
         print("dist/ missing: run npm run build first"); return 2
     SHOTS.mkdir(exist_ok=True)
     if part == "all":
-        codes = [p.wait() for p in [subprocess.Popen([sys.executable, __file__, x]) for x in ("play", "run", "offline")]]
+        parts = {x: subprocess.Popen([sys.executable, __file__, x], start_new_session=True) for x in ("play", "run", "offline")}
+        codes, end = [], time.time() + 1500
+        for x, p in parts.items():
+            try: codes.append(p.wait(max(1, end - time.time())))
+            except subprocess.TimeoutExpired:  # a page stuck in an endless loop never answers, so its own limits cannot fire
+                os.killpg(p.pid, signal.SIGKILL)
+                print(f"[{x}] PROBLEM no answer, stopped")
+                codes.append(1)
         print("SMOKE", "FAIL" if any(codes) else "PASS")
         return int(any(codes))
     from playwright.sync_api import sync_playwright
