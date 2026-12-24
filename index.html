@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Echo Loop</title>
+    <meta name="description" content="A time-loop puzzle where your only ally is who you were a moment ago." />
+    <meta name="theme-color" content="#04050c" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke-width='4'%3E%3Ccircle cx='12' cy='16' r='9' stroke='%234fc3ff'/%3E%3Ccircle cx='20' cy='16' r='9' stroke='%23ffa62e'/%3E%3C/svg%3E" />
+    <script type="module" crossorigin src="./assets/index-ZOckACCF.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/three-core-Dt2slEJN.js">
+    <link rel="modulepreload" crossorigin href="./assets/three-webgl-DAZgX8SQ.js">
+    <link rel="stylesheet" crossorigin href="./assets/index-MYtnPSzA.css">
+  </head>
+  <body>
+    <canvas id="view" aria-label="Echo Loop game view"></canvas>
+    <div id="hud" class="hidden">
+      <div id="room"></div>
+      <canvas id="tape" role="img" aria-label="Loop tape"></canvas>
+      <div id="core"></div>
+      <div id="coach" aria-live="polite"></div>
+    </div>
+    <div id="cues" aria-hidden="true"></div>
+    <div id="screen" class="screen hidden"></div>
+    <div id="notice" role="status"></div>
+    <noscript>Echo Loop needs JavaScript and WebGL.</noscript>
+  </body>
+</html>
