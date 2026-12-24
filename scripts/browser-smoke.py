@@ -7,11 +7,12 @@ so `all` runs them side by side:
   play  a person's first minute in real time with real key and mouse events: title, tutorial loop, the automatic
         rewind, loop 2, core broken, room 2, early loop end, mutation pick by keyboard, pause, settings, reduced effects
   run   the ?autopilot reference solution through all 5 rooms to the ending
-  offline  release/echo-loop-offline.html opened straight from disk: mute as the first key, sound back on, up to a running loop
+  offline  release/echo-loop-offline.html opened straight from disk: mute as the first key, sound back on, up to a running loop.
+           Also renders the soundtrack to prove that a mute during its fade-in holds
 Fails on any console error, page error, failed request or request that leaves the local server.
 Screenshots go to .smoke/ (git-ignored).
 """
-import functools, http.server, io, os, signal, subprocess, sys, threading, time
+import array, base64, functools, http.server, io, os, signal, subprocess, sys, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -131,14 +132,36 @@ def run(b, base: str, problems: list[str]) -> None:
     if s.get("mode") != "won" or len(seen) != 5: problems.append(f"autopilot did not reach the ending through all 5 rooms: {s}")
 
 
+def peak(b, base: str, problems: list[str], mute: bool) -> float:
+    """Loudest sample after the first second; with `mute`, M is pressed exactly 0.1 s into the fade-in of the sound.
+    A live page on a slow machine misses that moment, so the game renders its own sound on a clock moved by hand."""
+    page = b.new_page(viewport={"width": 320, "height": 180})
+    page.set_default_timeout(90000)
+    watch(page, base, problems)
+    page.goto(base + "index.html?capture", wait_until="load")
+    page.wait_for_function("window.__cap && __cap.ready()")
+    wav = base64.b64decode(page.evaluate("""async (mute) => {
+      __cap.listen(3); __cap.advance(1 / 60, 6);
+      if (mute) window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyM" }));
+      __cap.advance(1 / 60, 168);
+      return await __cap.sound();
+    }""", mute))
+    page.close()
+    return max(map(abs, array.array("h", wav[44:])[96000:])) / 32768  # 48 kHz, two channels
+
+
 def offline(b, base: str, problems: list[str]) -> None:
+    on, off = peak(b, base, problems, False), peak(b, base, problems, True)
+    print(f"[offline] peak after 1 s: {on:.3f} with sound, {off:.4f} when muted during the fade-in")
+    if on < 0.02: problems.append("the soundtrack rendered silent")
+    if off > 0.001: problems.append("a mute during the fade-in did not hold")
     file = ROOT / "release" / "echo-loop-offline.html"
     page = b.new_page(viewport={"width": 640, "height": 360})
     page.set_default_timeout(90000)
     watch(page, file.as_uri(), problems)
     page.goto(file.as_uri())
     page.wait_for_selector("#start")
-    # Mute as the very first key, which also starts the sound: the fade-in must not win over it.
+    # Mute as the very first key, which also starts the sound.
     page.keyboard.press("KeyM")
     until(page, "sound running", "s.audio && s.muted", problems)
     page.wait_for_timeout(900)
