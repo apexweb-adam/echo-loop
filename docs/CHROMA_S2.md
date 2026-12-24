@@ -1,6 +1,7 @@
 # Chroma Awards Season 2: Echo Loop
 
-Deadline: **Fri Jan 8 2027, 07:45 UTC**. Division: Games. Nothing has been published, uploaded or submitted.
+Deadline: **Fri Jan 8 2027, 07:45 UTC**. Division: Games. The source is public on GitHub.
+The game is not hosted yet and nothing has been submitted.
 
 ## Suggested entry
 
@@ -60,8 +61,8 @@ cost less: only the scene is multisampled and bloom runs at half size.
 - Colours: amber, every echo blue and hostile magenta stay clearly apart under simulated protanopia, deuteranopia and
   tritanopia (automated test).
 - Soundtrack, measured on the 56-second video: -17.1 LUFS, true peak -0.9 dBFS, no clipped samples, no silent gaps.
-- Every commit on `master` has the project's GitHub no-reply identity as author and committer. History was rewritten
-  for that, with identical file contents.
+- Every commit on `main` has the project's GitHub no-reply identity as author and committer. History was rewritten
+  for that and to reword three lines in the checklists. No code changed.
 - gitleaks: no leaks in the working folder and none in the history (`gitleaks dir .`, `gitleaks git .`).
 
 ### Not verified
@@ -107,5 +108,4 @@ places the title screen's logo over a frame of the last room.
 - [ ] Put `release/echo-loop-offline.html` somewhere public for the download link.
 - [ ] Confirm the AI tools paragraph, including tools used for the first version.
 - [ ] Check whether entering an earlier jam with this game (see `docs/archive/`) affects eligibility.
-- [ ] Say yes to publishing. If the repository goes public, push only `master`: other local refs still hold old commits.
 - [ ] Open both public links in a private window, then submit before the deadline.
