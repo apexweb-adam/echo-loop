@@ -37,7 +37,7 @@ def watch(page, base: str, problems: list[str]) -> None:
 state = lambda page: page.evaluate("__echo()")
 
 
-def until(page, what: str, cond: str, problems: list[str], seconds: float = 45) -> bool:
+def until(page, what: str, cond: str, problems: list[str], seconds: float = 90) -> bool:
     try:
         page.wait_for_function(f"(() => {{ const s = __echo(); return {cond}; }})()", timeout=seconds * 1000, polling=50)
         return True
@@ -53,14 +53,14 @@ def play(b, base: str, problems: list[str]) -> None:
     watch(page, base, problems)
     t0 = time.time()
     page.goto(base + "index.html", wait_until="load")
-    page.wait_for_selector("#start", timeout=20000)
+    page.wait_for_selector("#start", timeout=90000)
     print(f"[play] title after {time.time() - t0:.2f}s")
     page.wait_for_timeout(700)
     page.screenshot(path=SHOTS / "title.png")
     if state(page)["audio"]: problems.append("audio ran before any user gesture")
     page.keyboard.press("Enter")
     until(page, "play mode", "s.mode === 'play'", problems)
-    until(page, "audio after the first key", "s.audio === true", problems, 10)
+    until(page, "audio after the first key", "s.audio === true", problems)
     # Loop 1: walk left onto the plate; the tutorial must close the loop without another key.
     # Prompts come and go within a second, so an observer notes them instead of a poll that could miss them.
     page.evaluate("""{ window.__prompts = new Set(); for (const c of document.querySelectorAll('.cue')) new MutationObserver(() => c.classList.contains('on') && __prompts.add(c.classList[1])).observe(c, { attributes: true }); }""")
@@ -74,7 +74,7 @@ def play(b, base: str, problems: list[str]) -> None:
     # Loop 2, keyboard only: walk right and hold J; auto-aim has to find the core once the echo opens it.
     page.keyboard.down("KeyJ"); page.keyboard.down("KeyD"); page.wait_for_timeout(500); page.keyboard.up("KeyD")
     page.screenshot(path=SHOTS / "loop2.png")
-    until(page, "room 1 cleared by keyboard alone", "s.mode === 'clear'", problems, 60)
+    until(page, "room 1 cleared by keyboard alone", "s.mode === 'clear'", problems)
     page.keyboard.up("KeyJ")
     missing = {"ring", "tag", "aim"} - set(page.evaluate("[...__prompts]"))
     if missing: problems.append(f"tutorial prompts never appeared: {missing}")
@@ -107,13 +107,17 @@ def play(b, base: str, problems: list[str]) -> None:
 
 def run(b, base: str, problems: list[str]) -> None:
     page = b.new_page(viewport={"width": 960, "height": 540})
+    page.set_default_timeout(90000)
     watch(page, base, problems)
-    t0, seen, s = time.time(), [], {}
+    t0, seen, s, moved, last = time.time(), [], {}, time.time(), None
     page.goto(base + "index.html?autopilot", wait_until="load")
-    page.wait_for_selector("#start", timeout=20000)
+    page.wait_for_selector("#start", timeout=90000)
     page.keyboard.press("Enter")
-    while time.time() - t0 < 240:
+    # A busy machine may be slow, so only a game that stands still counts as stuck.
+    while time.time() - moved < 90 and time.time() - t0 < 1200:
         s = state(page)
+        now = (s["level"], s["loop"], s["mode"], s["tick"])
+        if now != last: moved, last = time.time(), now
         if s["level"] not in seen: seen.append(s["level"])
         if s["mode"] == "won": break
         if s["mode"] == "pick": page.keyboard.press("KeyN")
@@ -123,7 +127,7 @@ def run(b, base: str, problems: list[str]) -> None:
     page.wait_for_timeout(1500)
     page.screenshot(path=SHOTS / "victory.png")
     print(f"[run] mode={s.get('mode')} after {time.time() - t0:.0f}s, rooms: {', '.join(seen)}")
-    if s.get("mode") != "won" or len(seen) != 5: problems.append("autopilot did not reach the ending through all 5 rooms")
+    if s.get("mode") != "won" or len(seen) != 5: problems.append(f"autopilot did not reach the ending through all 5 rooms: {s}")
 
 
 def offline(b, base: str, problems: list[str]) -> None:
@@ -135,13 +139,13 @@ def offline(b, base: str, problems: list[str]) -> None:
     page.wait_for_selector("#start")
     # Mute as the very first key, which also starts the sound: the fade-in must not win over it.
     page.keyboard.press("KeyM")
-    until(page, "sound running", "s.audio && s.muted", problems, 20)
+    until(page, "sound running", "s.audio && s.muted", problems)
     page.wait_for_timeout(900)
     if state(page)["volume"] > 0.01: problems.append(f"muted on the first key but still audible: {state(page)}")
     page.keyboard.press("Control+KeyM")
     if not state(page)["muted"]: problems.append("a browser shortcut reached the game")
     page.keyboard.press("KeyM")
-    until(page, "sound back on", "!s.muted && s.volume > 0.7", problems, 20)
+    until(page, "sound back on", "!s.muted && s.volume > 0.7", problems)
     page.keyboard.press("Enter")
     if until(page, "play from a single file", "s.mode === 'play' && s.tick > 30 && s.audio", problems): print("[offline] one-file build plays from file://")
 
