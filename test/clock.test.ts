@@ -27,6 +27,14 @@ describe("loop clock", () => {
     a.hitstop = false; b.reset();
     expect([a.frozen(0.01), b.frozen(0.01)]).toEqual([false, false]);
   });
+  it.each([60, 75, 144])("uses up a leftover hold even if the caller never asks, on a %i Hz display", (hz) => {
+    // Falling on the last loop leaves a hold behind, and the title screen then runs on the same clock.
+    const clock = new LoopClock();
+    let n = 0;
+    clock.run(0.02, () => { clock.freeze(0.07); return false; });
+    for (let f = 0; f < hz * 10; f++) clock.run((1 + (f % 2 ? 0.02 : -0.02)) / hz, () => { n++; return true; });
+    expect(n).toBeGreaterThan(590);
+  });
   it("stops at the tick that ends the loop", () => {
     let n = 0;
     new LoopClock().run(1, () => ++n < 5);

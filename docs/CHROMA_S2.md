@@ -50,7 +50,7 @@ cost less: only the scene is multisampled and bloom runs at half size.
 | | Before (first version) | After |
 | --- | --- | --- |
 | `npm run verify` | PASS | PASS |
-| Unit tests | 36 of 36 | 72 of 72, also in shuffled order |
+| Unit tests | 36 of 36 | 75 of 75, also in shuffled order |
 | Largest chunk (limit 500 kB) | 352.4 kB | 352.4 kB |
 | Total build (own limit 800 kB) | 608.5 kB | 691.2 kB |
 | Browser: autopilot through all 5 rooms to the ending | PASS | PASS |

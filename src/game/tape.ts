@@ -54,7 +54,7 @@ export function drawTape(cv: HTMLCanvasElement, w: World, rec: Recorder, live: b
 
 export interface Journey { w: number; h: number; core: { x: number; y: number }; plates: Array<{ x: number; y: number }>; loops: LoopRecord[] }
 
-/** The ending: every step of every self across the whole run, drawn as one picture nobody else will ever have. */
+/** The ending: every step of every self in the attempts that cleared the rooms, drawn as one picture nobody else will ever have. */
 export function drawJourney(cv: HTMLCanvasElement, rooms: readonly Journey[], progress: number): void {
   const g = cv.getContext("2d")!, W = cv.width, H = cv.height, n = Math.max(1, rooms.length), cell = W / n;
   g.clearRect(0, 0, W, H);

@@ -150,6 +150,7 @@ const CONTROLS = `<dl class="controls"><div><dt>${key("W")}${key("A")}${key("S")
 
 function titleScreen(): void {
   mode = "title";
+  clock.reset();
   document.body.dataset.mode = "title";
   hud.classList.add("hidden");
   cues.hide();

@@ -21,8 +21,9 @@ export class LoopClock {
     return true;
   }
 
-  /** Runs every tick that fits into `dt`. `tick` returns false to stop, and a hold it asks for starts at once. */
+  /** Runs every tick that fits into `dt`, or none while held. `tick` returns false to stop, and a hold it asks for starts at once. */
   run(dt: number, tick: () => boolean): void {
+    if (this.frozen(dt)) return;
     this.acc += dt;
     while (this.acc >= TICK) {
       const more = tick();
