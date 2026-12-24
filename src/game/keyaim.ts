@@ -2,6 +2,9 @@ import { encodeAim } from "../core/input.ts";
 import { player, solids } from "../core/sim.ts";
 import type { Rect, World } from "../core/types.ts";
 
+/** Never Ctrl, Alt or Meta: held together with W, S or D they are browser shortcuts, and Ctrl+W closes the tab. */
+export const FIRE_KEYS: readonly string[] = ["KeyJ", "KeyK"];
+
 /** Ally bullets live 40 ticks at 0.35 u/tick. */
 export const SHOT_RANGE = 14;
 

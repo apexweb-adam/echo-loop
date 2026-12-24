@@ -6,12 +6,13 @@ import { SOLUTIONS, scripted } from "../core/solutions.ts";
 import type { World } from "../core/types.ts";
 import type { Pose } from "./actors.ts";
 import { AudioEngine } from "./audio.ts";
+import { LoopClock, TICK } from "./clock.ts";
 import { Cues } from "./cues.ts";
 import { ICONS, key, logoSvg, svgText } from "./glyphs.ts";
 import { guideFor, isGuided, shouldAutoClose } from "./guide.ts";
 import { coachLine } from "./hints.ts";
 import { Recorder } from "./history.ts";
-import { keyboardAim, keyboardTarget } from "./keyaim.ts";
+import { FIRE_KEYS, keyboardAim, keyboardTarget } from "./keyaim.ts";
 import { intensityFor } from "./music.ts";
 import { MUTATION_ICONS } from "./mutation-icons.ts";
 import { C } from "./palette.ts";
@@ -35,7 +36,7 @@ try { renderer = new Renderer(canvas); } catch (e) {
   throw e;
 }
 fitUi();
-const audio = new AudioEngine(), rec = new Recorder(), cues = new Cues(el("cues"), renderer);
+const audio = new AudioEngine(), rec = new Recorder(), clock = new LoopClock(), cues = new Cues(el("cues"), renderer);
 renderer.pinned = CAPTURE;
 
 // ---------- settings (persisted; M = sound, V = reduced effects, F = fullscreen) ----------
@@ -44,6 +45,7 @@ let settings: Settings = loadSettings(safeStorage(), matchMedia("(prefers-reduce
 function applySettings(): void {
   audio.muted = settings.muted;
   renderer.reducedEffects = settings.reducedEffects;
+  clock.hitstop = !settings.reducedEffects && SPEED === 1;
   document.body.classList.toggle("calm", settings.reducedEffects);
   document.querySelectorAll<HTMLElement>("[data-set]").forEach((b) => { b.innerHTML = settingLabel(b.dataset.set as keyof Settings); b.setAttribute("aria-pressed", String(settings[b.dataset.set as keyof Settings])); });
 }
@@ -68,7 +70,7 @@ type Mode = "title" | "play" | "rewind" | "pick" | "clearing" | "clear" | "over"
 let mode: Mode = "title";
 const newSeed = () => (CAPTURE ? 7 : Date.now() % 100000);
 let world: World = createWorld(newSeed());
-let time = 0, timer = 0, acc = 0, freeze = 0, meet = 0, closing = false, released = false, coachFor = 0;
+let time = 0, timer = 0, meet = 0, closing = false, released = false, coachFor = 0;
 let prevBodies: Pose[] = [], prevEnemies: Pose[] = [];
 let journey: Journey[] = [];
 let band = "";
@@ -92,9 +94,10 @@ const keys = new Set<string>();
 const mouse = { x: window.innerWidth * 0.7, y: window.innerHeight / 2, down: false };
 /** Whichever hand moved last decides who aims: the mouse, or the keyboard's auto-aim. */
 let aimBy: "mouse" | "keys" = "mouse";
-const FIRE_KEYS = ["KeyJ", "KeyK", "ControlRight"], PLAY_KEYS = ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+const PLAY_KEYS = ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
 window.addEventListener("keydown", (e) => {
   audio.unlock();
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // browser shortcuts are not game keys
   if (e.repeat) { if (mode !== "play" || PLAY_KEYS.includes(e.code)) e.preventDefault(); return; }
   keys.add(e.code);
   if (FIRE_KEYS.includes(e.code)) aimBy = "keys";
@@ -187,7 +190,7 @@ function beginLoop(): void {
   rec.startLoop();
   rec.observe(world);
   prevBodies = []; prevEnemies = [];
-  acc = 0; closing = false; released = false; band = ""; coachFor = 7;
+  clock.reset(); closing = false; released = false; band = ""; coachFor = 7;
   audio.begin(world.levelIndex + 1, world.loopTicks / TPS);
   audio.setScene("play");
   audio.loopStart(world.bodies.length);
@@ -281,7 +284,7 @@ function wonScreen(): void {
   audio.setScene("won");
   const selves = world.stats.loopsUsed.reduce((a, b) => a + b, 0), minutes = Math.max(1, Math.round(world.stats.totalTicks / TPS / 60));
   show(`<h1>${svgText("Loop closed", { weight: 0.95, tracking: 4 })}</h1><p class="tagline">${selves} of you walked these rooms. This is everywhere you went.</p>
-    <canvas id="journey" width="1500" height="250" role="img" aria-label="Every path you walked in this run"></canvas>
+    <canvas id="journey" width="1500" height="250" role="img" aria-label="The paths that cleared each room"></canvas>
     <p class="stats"><span><b>${score(world)}</b> score</span><span><b>${selves}</b> loops</span><span><b>${world.stats.kills}</b> kills</span><span><b>${world.stats.echoesLost}</b> echoes lost</span><span><b>${minutes}</b> min</span></p>
     <div class="row"><button id="again" class="primary" data-focus type="button">${svgText("Again", { weight: 1.3 })}</button><button id="save" class="quiet" type="button">Save the picture</button></div>`, "won");
   on("again", startRun);
@@ -352,7 +355,6 @@ function drawHud(w: World): void {
 }
 
 // ---------- one frame ----------
-const TICK = 1 / TPS;
 const poses = (list: ReadonlyArray<Pose>) => list.map((o) => ({ x: o.x, y: o.y }));
 
 function tickOnce(): void {
@@ -364,18 +366,17 @@ function tickOnce(): void {
   audio.play(world.events, world);
   const me = player(world);
   if (me.dashTicks === DASH_TICKS - 1) audio.dash();
-  for (const e of world.events) if (e.t === "hit" && e.target === "body" && Math.hypot(e.x - me.x, e.y - me.y) < 0.01) freeze = 0.07; else if (e.t === "kill") freeze = Math.max(freeze, 0.025);
+  for (const e of world.events) if (e.t === "hit" && e.target === "body" && Math.hypot(e.x - me.x, e.y - me.y) < 0.01) clock.freeze(0.07); else if (e.t === "kill") clock.freeze(0.025);
   const left = world.loopTicks - world.tick;
   if (left > 0 && left <= 180 && left % 60 === 0) audio.tock(left === 60);
   if (shouldAutoClose(world, rec.current)) closing = true;
 }
 
 function play(dt: number): void {
-  if (freeze > 0 && !settings.reducedEffects && SPEED === 1) { freeze -= dt; return; }
+  if (clock.frozen(dt)) return;
   if (meet > 0) { meet -= dt; if (meet <= 1.9) renderer.rig.shot = "play"; }
   coachFor -= dt;
-  acc += dt * SPEED * (meet > 1.9 && SPEED === 1 ? 0.28 : 1);
-  while (acc >= TICK && world.status === "playing") { tickOnce(); acc -= TICK; if (freeze > 0 && SPEED === 1) { acc = 0; break; } }
+  clock.run(dt * SPEED * (meet > 1.9 && SPEED === 1 ? 0.28 : 1), () => { tickOnce(); return world.status === "playing"; });
   if (world.status === "loopEnd" || world.status === "runOver") closeLoop();
   else if (world.status === "roomClear" || world.status === "victory") startClearing();
 }
@@ -387,12 +388,13 @@ function advance(dt: number): void {
   if (bannerTimer > 0 && (bannerTimer -= dt) <= 0 && mode === "play") hide();
   switch (mode) {
     case "title":
-      for (acc += dt; acc >= TICK; acc -= TICK) {
+      clock.run(dt, () => {
         prevBodies = poses(attract.bodies); prevEnemies = poses(attract.enemies);
         step(attract, attractPlay(attract));
         renderer.onEvents(attract.events, attract);
         if (attract.status !== "playing") { resetAttract(); prevBodies = []; prevEnemies = []; }
-      }
+        return true;
+      });
       view = attract;
       break;
     case "play": play(dt); break;
@@ -428,7 +430,7 @@ function advance(dt: number): void {
   if (playing) cues.update(world, guideFor(world, rec.current), meet > 0, time);
   const live = playing || mode === "title";
   const state: FrameState = {
-    prevBodies: live ? prevBodies : [], prevEnemies: live ? prevEnemies : [], alpha: live ? Math.min(1, acc / TICK) : 1,
+    prevBodies: live ? prevBodies : [], prevEnemies: live ? prevEnemies : [], alpha: live ? Math.min(1, clock.acc / TICK) : 1,
     records: mode === "title" ? [] : rec.loops, live: rec.current, reel,
     clock: Math.max(0, 1 - view.tick / view.loopTicks), tear, aim: playing ? aimPoint(world) : null,
   };
@@ -447,7 +449,7 @@ function frame(now: number): void {
 
 titleScreen();
 if (!CAPTURE) requestAnimationFrame(frame);
-(window as unknown as { __echo: unknown }).__echo = () => ({ mode, level: world.level.id, loop: world.loop, status: world.status, tick: world.tick, audio: audio.running, aimBy });
+(window as unknown as { __echo: unknown }).__echo = () => ({ mode, level: world.level.id, loop: world.loop, status: world.status, tick: world.tick, audio: audio.running, volume: audio.volume, muted: settings.muted, aimBy });
 
 if (CAPTURE) void import("./capture.ts").then(({ installCapture, carefulPilot, carefulPick }) => { pilotFor = carefulPilot; installCapture({
   audio, renderer, advance, shot: (s) => { renderer.rig.shot = s; renderer.rig.snap(); }, now: () => time, choose: () => choose(carefulPick(world), true),
