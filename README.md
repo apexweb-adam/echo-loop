@@ -2,6 +2,8 @@
 
 **Your only ally is who you were a moment ago.**
 
+**[Play in the browser](https://apexweb-adam.github.io/echo-loop/)** or [download it as one file](https://github.com/apexweb-adam/echo-loop/releases/latest/download/echo-loop-offline.zip). Desktop, keyboard needed.
+
 ![Echo Loop](docs/chroma/thumbnail.png)
 
 A time-loop puzzle for the browser. A loop lasts a few seconds. When it ends, time rewinds and that run comes back
@@ -62,4 +64,4 @@ npm run capture    # re-render the stills and the video in docs/chroma/ (also ne
 
 ## License
 
-MIT. Three.js is MIT as well.
+MIT. Three.js is MIT as well; both notices ship with the game in `licenses.txt`.

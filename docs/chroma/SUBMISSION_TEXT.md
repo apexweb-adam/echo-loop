@@ -1,6 +1,6 @@
-# Submission text (draft)
+# Echo Loop: entry text
 
-Paste-ready English text for the Chroma Awards Season 2 form. Nothing has been submitted. Square brackets are for the owner.
+The game's description for the Chroma Awards, Season 2.
 
 **Title:** Echo Loop
 
@@ -26,7 +26,7 @@ At the end the game draws the paths that cleared each room, yours and your echoe
 
 **How AI was used**
 
-Echo Loop was made by one person directing AI coding assistants (Claude Code with Anthropic's Claude models). The assistants wrote the simulation, the renderer, the shaders, the synthesizer, the tests and the capture tools from the owner's direction. [Owner: correct this if other AI tools were used in the first version.]
+Echo Loop was made by one person directing AI coding assistants (Claude Code with Anthropic's Claude models). The assistants wrote the simulation, the renderer, the shaders, the synthesizer, the tests and the capture tools from that direction.
 
 No image, video, music or voice generator was used. Every shape, letter, icon, note and sound effect is computed by the game's own code while you play. The only third-party code that ships with the game is Three.js (MIT).
 
@@ -40,9 +40,9 @@ The whole game can be played with a keyboard alone. Reduced effects removes bloo
 
 **Links**
 
-- Play in the browser: [public URL of the uploaded `dist/` folder]
-- Download: [public URL of `echo-loop-offline.html`: one file, double click to play, no install]
-- Video: [public URL of `gameplay.mp4`, if the form wants one]
+- Play in the browser: <https://apexweb-adam.github.io/echo-loop/>
+- Download: <https://github.com/apexweb-adam/echo-loop/releases/latest/download/echo-loop-offline.zip> (one file, double click to play, no install)
+- Video: <https://github.com/apexweb-adam/echo-loop/raw/main/docs/chroma/gameplay.mp4>
 
 **Thumbnail:** `docs/chroma/thumbnail.png`
 
