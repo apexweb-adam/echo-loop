@@ -37,7 +37,7 @@ export function stepSeconds(mood: Mood, loopSeconds: number): number {
   return loopSeconds / bars / STEPS_PER_BAR;
 }
 
-/** Past selves are the band: echo 1 brings the bass, echo 2 the arpeggio, echo 3 the drums, echo 4 the melody. */
+/** Past selves are the band: echo 1 holds the bass, echo 2 the arpeggio, echo 3 the drums, echo 4 the melody. Rising intensity can bring one in early. */
 export const ECHO_VOICES: ReadonlyArray<readonly Voice[]> = [["bass"], ["arp"], ["kick", "snare", "hat"], ["lead"]];
 
 /** Notes for one bar. intensity 0..1 (more echoes, less time left, open core = higher). */

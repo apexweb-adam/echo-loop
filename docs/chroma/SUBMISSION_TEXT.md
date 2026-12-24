@@ -20,9 +20,9 @@ So you stop playing one run and start planning several. One echo stands on the p
 
 There are five rooms, eight rule-bending mutations and a last core that shoots back. The first room teaches the whole idea without a paragraph of text.
 
-The soundtrack is written by the way you play. Each past self brings an instrument: bass, then arpeggio, then drums, then melody. When an echo falls, its instrument drops out. Every room's tempo is bent so that one time loop is a whole number of bars, and the rewind lands on the beat.
+The soundtrack is written by the way you play. Each past self holds an instrument: bass, arpeggio, drums, melody. The band fills in as echoes join and time runs out, and when an echo falls, its instrument drops out. Every room's tempo is bent so that one time loop is a whole number of bars, and the rewind lands on the beat.
 
-At the end the game draws every path you walked, room by room, as one picture.
+At the end the game draws the paths that cleared each room, yours and your echoes', as one picture.
 
 **How AI was used**
 

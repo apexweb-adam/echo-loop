@@ -11,9 +11,10 @@ shield, and you walk through and break the core. Every room is a plan you make w
 - **5 rooms**, from a wordless first lesson to The Warden, a core that shoots back.
 - **8 mutations** to pick between loops: sturdier echoes, piercing shots, longer loops, echoes that explode, and more.
 - **Changing the present changes the past's fate.** Enemies hunt whoever is closest, echoes included.
-- **Your past selves are the band.** The first echo brings the bass, the second the arpeggio, the third the drums,
-  the fourth the melody. When an echo falls, its instrument stops.
-- **The ending is a picture of you:** every path you walked in the run, drawn room by room. You can save it.
+- **Your past selves are the band.** The first echo holds the bass, the second the arpeggio, the third the drums,
+  the fourth the melody. The band fills in as echoes join and time runs out. When an echo falls, its instrument stops.
+- **The ending is a picture of you:** the paths of you and your echoes from the attempt that cleared each room. You can
+  save it.
 
 ## Controls
 
@@ -21,7 +22,7 @@ shield, and you walk through and break the core. Every room is a plan you make w
 | --- | --- | --- |
 | Move | WASD | WASD or arrows |
 | Aim | mouse | automatic |
-| Fire | left button | J, K or right Ctrl |
+| Fire | left button | J or K |
 | Dash | Space or Shift | Space or Shift |
 | Close the loop early | E | E |
 | Restart room / pause | R / Esc | R / Esc |
@@ -35,7 +36,7 @@ distinct under simulated protanopia, deuteranopia and tritanopia (`test/presenta
 
 ## Run it
 
-Needs Node 20 or newer. The browser smoke test also needs Python with Playwright and Pillow.
+Needs Node 22.12 or newer (22, 24 or 26+). The browser smoke test also needs Python with Playwright and Pillow.
 
 ```bash
 npm ci

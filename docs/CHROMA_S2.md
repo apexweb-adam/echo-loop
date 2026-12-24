@@ -33,11 +33,11 @@ each self holds a plate, fires or falls.
 **Feel.** Rewind with tape tear and reversed motion, short freeze on hits, camera shake and kick, shock rings,
 particles, slow motion at the first meeting, a release of all echoes at the end.
 
-**Sound.** All synthesised while you play. Each room has its own key, chords and tempo, and each echo adds an
-instrument that stops if that echo falls. The tempo is bent so that a loop is a whole number of bars. Shots and hits are
+**Sound.** All synthesised while you play. Each room has its own key, chords and tempo, and each echo holds an
+instrument that stops if that echo falls. The band fills in as echoes join and time runs out. The tempo is bent so that a loop is a whole number of bars. Shots and hits are
 tuned to the current chord, and big moments duck the music. Audio starts on the first key or click.
 
-**Ending.** Every path walked in the run is drawn as one picture that can be saved.
+**Ending.** The paths from the attempt that cleared each room are drawn as one picture that can be saved.
 
 **Access.** Keyboard-only play with automatic aim, menus on arrows and Enter, pause, reduced effects (on by default when
 the system asks for reduced motion), interface that scales with the window.
@@ -45,17 +45,17 @@ the system asks for reduced motion), interface that scales with the window.
 **Under the hood.** The simulation is still deterministic; the original 36 tests pass unmodified. Full-screen effects
 cost less: only the scene is multisampled and bloom runs at half size.
 
-## Verification (2026-12-23, Node 24.22.1)
+## Verification (2026-12-24, Node 24.22.1)
 
 | | Before (first version) | After |
 | --- | --- | --- |
 | `npm run verify` | PASS | PASS |
-| Unit tests | 36 of 36 | 57 of 57 |
+| Unit tests | 36 of 36 | 72 of 72, also in shuffled order |
 | Largest chunk (limit 500 kB) | 352.4 kB | 352.4 kB |
-| Total build (own limit 800 kB) | 608.5 kB | 690.7 kB |
+| Total build (own limit 800 kB) | 608.5 kB | 691.2 kB |
 | Browser: autopilot through all 5 rooms to the ending | PASS | PASS |
 | Browser: first minute with real keys and mouse | title, play, pick | tutorial, keyboard-only room clear, room 2, pause, settings, pick |
-| Browser: one-file build from `file://` | did not exist | PASS |
+| Browser: one-file build from `file://` | did not exist | PASS, mute as the first key included |
 | Console errors, failed or external requests | none | none |
 
 - Colours: amber, every echo blue and hostile magenta stay clearly apart under simulated protanopia, deuteranopia and
