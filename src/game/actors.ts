@@ -1,6 +1,6 @@
 import {
   AdditiveBlending, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CapsuleGeometry, CircleGeometry, Color, ConeGeometry, DoubleSide, DynamicDrawUsage, EdgesGeometry, Group,
-  InstancedMesh, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, OctahedronGeometry, SphereGeometry, Sprite, SpriteMaterial, TorusGeometry, type Material, type ShaderMaterial,
+  InstancedMesh, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, OctahedronGeometry, SphereGeometry, Sprite, SpriteMaterial, TorusGeometry, type Material, type ShaderMaterial, type Texture,
 } from "three";
 import { aimVector } from "../core/input.ts";
 import type { Body, Enemy, World } from "../core/types.ts";
@@ -149,10 +149,21 @@ export class Actors {
     return { root, core, spin, kind: e.kind, lastHp: e.hp, flash: 0, warn };
   }
 
+  private drop(...parts: Object3D[]): void {
+    for (const o of parts) {
+      this.group.remove(o);
+      o.traverse((x) => {
+        const m = x as Mesh, mat = m.material as (Material & { map?: Texture | null }) | undefined;
+        // Every sprite shares one geometry inside three.js; the rest belong to this part alone.
+        if (!(x instanceof Sprite)) m.geometry?.dispose();
+        mat?.map?.dispose(); mat?.dispose();
+      });
+    }
+  }
+
   build(w: World): void {
-    const drop = (o: Object3D) => { this.group.remove(o); o.traverse((x) => { const m = x as Mesh; m.geometry?.dispose(); (m.material as Material | undefined)?.dispose(); }); };
-    for (const f of this.foes) { drop(f.root); drop(f.warn); }
-    for (const f of this.figures) { drop(f.root); drop(f.ribbon); }
+    for (const f of this.foes) this.drop(f.root, f.warn);
+    for (const f of this.figures) this.drop(f.root, f.ribbon);
     this.figures = [];
     this.foes = w.enemies.map((e) => this.foe(e));
     this.lastTick = -1;
@@ -162,7 +173,7 @@ export class Actors {
   private figureFor(b: Body, i: number): Figure {
     const f = this.figures[i];
     if (f && f.echo === b.echo) return f;
-    if (f) { this.group.remove(f.root, f.ribbon); }
+    if (f) this.drop(f.root, f.ribbon);
     return (this.figures[i] = this.figure(b.echo));
   }
 
